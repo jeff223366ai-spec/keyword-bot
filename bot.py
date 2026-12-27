@@ -232,6 +232,9 @@ def url_key(url):
     parts = urllib.parse.urlsplit(sources.clean_url(url))
     host = re.sub(r"^(www|m)\.", "", parts.netloc.lower())
     query = urllib.parse.parse_qsl(parts.query)
+    story = re.search(r"/story/\d+/(\d+)/?$", parts.path)
+    if host == "udn.com" and story:                      # 聯合的同一篇會放在好幾個專區，文章編號相同
+        return "udn.com/story/" + story.group(1)
     if host.endswith("udn.com"):
         query = [(k, v) for k, v in query if k != "from"]
     if host.endswith("chinatimes.com"):

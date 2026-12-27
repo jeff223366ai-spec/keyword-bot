@@ -343,7 +343,8 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(sources.notion_date(""))
 
     def test_url_key(self):
-        same = ["https://udn.com/news/story/1/2?from=udn-ch1", "http://www.udn.com/news/story/1/2/", "https://udn.com/news/story/1/2"]
+        same = ["https://udn.com/news/story/1/2?from=udn-ch1", "http://www.udn.com/news/story/1/2/", "https://udn.com/news/story/1/2",
+                "https://udn.com/vote2026/story/9/2", "https://udn.com/news/amp/story/1/2"]
         self.assertEqual(len({bot.url_key(u) for u in same}), 1)
         self.assertNotEqual(bot.url_key("https://a.tw/?id=1"), bot.url_key("https://a.tw/?id=2"))
 

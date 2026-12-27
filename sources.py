@@ -522,13 +522,22 @@ def google_id(url):
 
 def decode_google(urls, budget=240):
     """把 Google 新聞轉址還原成媒體網址。回傳 {轉址: 原始網址}，還原不了的不會出現在裡面。"""
-    signed, solved, stop = [], {}, time.time() + budget
+    stop, solved = time.time() + budget, decode_once(urls, time.time() + budget)
+    left = [u for u in urls if u not in solved]
+    if left and time.time() < stop:
+        solved.update(decode_once(left, stop))
+    return solved
+
+
+def decode_once(urls, stop):
+    signed, solved, errors = [], {}, []
     for url in urls:
         if time.time() > stop:
             break
         try:
             page = fetch(GOOGLE_ARTICLE + google_id(url) + "?hl=zh-TW&gl=TW&ceid=TW:zh-Hant")[0].decode("utf-8", "replace")
         except SourceError as e:
+            errors.append(str(e))
             if e.code in (403, 429):                 # 被限流就停手，剩下的先用轉址
                 break
             continue
@@ -552,5 +561,8 @@ def decode_google(urls, budget=240):
                     if target and "google." not in urllib.parse.urlsplit(target).netloc:
                         solved[part[int(row[-1])][0]] = target
         except (SourceError, ValueError, IndexError, TypeError) as e:
-            log.warning("Google 轉址還原有一批失敗：%s", e if isinstance(e, SourceError) else type(e).__name__)
+            errors.append(str(e) if isinstance(e, SourceError) else type(e).__name__)
+    if len(solved) < len(urls):
+        log.info("Google 轉址：共 %d 則，拿到簽章 %d 則，還原 %d 則。%s",
+                 len(urls), len(signed), len(solved), "、".join(sorted(set(errors))))
     return solved
