@@ -1,7 +1,9 @@
 name: 輿情機器人
 on:
   schedule:
-    - cron: "*/5 * * * *"   # 每 5 分鐘，GitHub 允許的最短間隔
+    # 平常由 cron-job.org 每 5 分鐘呼叫 workflow_dispatch 啟動（GitHub 內建排程在這個 repo 一直沒觸發）。
+    # 這裡只留每小時一次當備援，避免兩邊都每 5 分鐘跑。
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       mode:

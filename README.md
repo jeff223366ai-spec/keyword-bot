@@ -1,6 +1,6 @@
 # 關鍵字輿情機器人
 
-GitHub Actions 每 5 分鐘跑一輪：從 Notion「任務」讀啟用中的關鍵字，蒐集新聞、PTT、YouTube、論壇，新內容推到 Telegram，同時寫進 Notion「輿情」。只用免費服務，也不會在任何平台發文、留言或按讚。
+GitHub Actions 每 5 分鐘跑一輪（由 cron-job.org 定時啟動）：從 Notion「任務」讀啟用中的關鍵字，蒐集新聞、PTT、YouTube、論壇，新內容推到 Telegram，同時寫進 Notion「輿情」。只用免費服務，也不會在任何平台發文、留言或按讚。
 
 ## 金鑰
 全部放在 Settings → Secrets and variables → Actions，不要寫進任何檔案。
@@ -54,8 +54,18 @@ Telegram 的按鈕和指令在每一輪開始時處理，所以回覆最多要�
 ## 公開 repo 會露出什麼
 程式碼、媒體與看板清單、Notion 資料庫編號（沒有金鑰就打不開），以及每輪的數量和失敗來源。關鍵字、標題、網址和金鑰都不會寫進執行紀錄；跨執行的狀態只存雜湊值。
 
+## 定時執行
+GitHub 內建排程在這個 repo 一直沒有觸發，所以改由 [cron-job.org](https://cron-job.org) 每 5 分鐘呼叫一次：
+
+- 網址：`POST https://api.github.com/repos/jeff223366ai-spec/keyword-bot/actions/workflows/bot.yml/dispatches`
+- 標頭：`Authorization: Bearer <權杖>`、`Accept: application/vnd.github+json`、`Content-Type: application/json`
+- 內容：`{"ref":"main"}`，成功回 204；回 400 通常是引號被換成彎引號。
+- 權杖是 fine-grained，只開 keyword-bot 的 Actions 讀寫，只存在 cron-job.org。
+
+`bot.yml` 仍留每小時一次的內建排程當備援。
+
 ## 防止排程被停用
-公開 repo 連續 60 天沒有活動，GitHub 會停用排程。`keepalive.yml` 每週檢查，超過 30 天沒有 commit 就自動補一個。
+公開 repo 連續 60 天沒有活動，GitHub 會停用內建排程（不影響 cron-job.org 的呼叫）。`keepalive.yml` 每週檢查，超過 30 天沒有 commit 就自動補一個。
 
 ## 測試
 `python3 -m unittest discover tests`
