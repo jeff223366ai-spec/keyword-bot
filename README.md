@@ -30,7 +30,7 @@ Telegram 指令在每一輪開始時處理，所以回覆最多要等約 5 分�
 
 | 設定 | 預設 | Telegram |
 |---|---|---|
-| 關鍵字 | Notion 任務資料庫 | 直接傳文字新增；`/list`、`/pause 2`、`/resume 2`、`/del 2`、`/platform 2 新聞 PTT` |
+| 關鍵字 | Notion 任務資料庫 | `/add 關鍵字` 新增；`/list`、`/pause 2`、`/resume 2`、`/del 2`、`/platform 2 新聞 PTT` |
 | 暫停推播 | 否 | `/mute`、`/unmute`（暫停時仍會存進 Notion） |
 | 靜音時段 | 無 | `/quiet 23-7`、`/quiet off` |
 | 只推標題有關鍵字 | 否 | `/title on`、`/title off` |

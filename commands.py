@@ -16,14 +16,14 @@ log = logging.getLogger("yuqing-bot")
 MAX_AGE = 30 * 60            # 超過 30 分鐘的舊訊息不處理，避免以前隨手傳的字被當成關鍵字
 BOT_PLATFORMS = ["新聞", "PTT", "YouTube", "論壇"]
 ALL_PLATFORMS = BOT_PLATFORMS + ["Threads", "Instagram", "Facebook"]
-MENU = [("list", "關鍵字清單"), ("settings", "目前設定與運作狀況"), ("mute", "暫停所有推播"), ("unmute", "恢復推播"),
+MENU = [("add", "新增關鍵字"), ("list", "關鍵字清單"), ("settings", "目前設定與運作狀況"), ("mute", "暫停所有推播"), ("unmute", "恢復推播"),
         ("quiet", "靜音時段"), ("title", "只推標題有關鍵字的"), ("same", "不同媒體同標題全部保留"),
         ("boards", "PTT 看板"), ("feeds", "媒體來源"), ("help", "使用說明")]
 
-HELP = """<b>直接傳文字</b>就會新增關鍵字，例如：
-<code>台中 捷運</code>　兩個都要出現
-<code>台中捷運|中捷</code>　任一個出現
-<code>台中捷運 -徵才</code>　排除「徵才」
+HELP = """<b>新增關鍵字</b>
+<code>/add 台中 捷運</code>　兩個都要出現
+<code>/add 台中捷運|中捷</code>　任一個出現
+<code>/add 台中捷運 -徵才</code>　排除「徵才」
 
 <b>關鍵字</b>
 /list　清單與編號
@@ -59,10 +59,10 @@ def handle(run):
         return False
     # 先確認收到，就算處理到一半出錯，同一個指令也不會每輪重跑
     tg.call("getUpdates", offset=updates[-1]["update_id"] + 1, timeout=0, limit=1)
-    if not run.state.data.get("menu"):
+    if run.state.data.get("menu") != 2:
         try:
             tg.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in MENU])
-            run.state.data["menu"] = 1
+            run.state.data["menu"] = 2
         except Exception:
             pass
     changed, count = False, 0
@@ -91,8 +91,11 @@ class Command:
         self.tg.send(text)
 
     def do(self, text):
-        if not text.startswith("/"):
-            return self.add(text)
+        if not text.startswith("/"):                    # 隨手打的字不直接加，避免誤加
+            words = re.sub(r"\s+", " ", text)[:100]
+            self.reply("要新增這個關鍵字，請傳：\n<code>/add %s</code>\n（點一下就能複製）\n其他指令請看 /help。"
+                       % html.escape(words))
+            return False
         head, _, args = text.partition(" ")
         name = head[1:].split("@")[0].lower()
         function = getattr(self, "do_" + name, None)
@@ -102,8 +105,11 @@ class Command:
         return function(args.strip())
 
     # ---- 關鍵字
-    def add(self, text):
-        text = re.sub(r"\s+", " ", text)
+    def do_add(self, text):
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            self.reply("請在 /add 後面加上關鍵字，例如 /add 台中捷運|中捷")
+            return False
         if len(text) > 100 or not Rule(text).groups:
             self.reply("關鍵字太長，或只有排除的詞。輸入 /help 看寫法。")
             return False

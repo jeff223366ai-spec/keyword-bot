@@ -38,6 +38,7 @@ PREVIEW_COUNT = 3            # 新關鍵字第一次執行，只推最新幾則�
 FAIL_ROUNDS = 8              # 來源連續失敗幾輪才通知（約 40 分鐘）
 MAX_PUSH = 30                # 每個關鍵字每輪最多推幾則，其餘直接存進 Notion
 PER_MESSAGE = 8
+GOOGLE_WAIT = 2 * 3600       # Google 轉址還原不了時，最多等幾秒再改存轉址
 TITLE_DAYS = 7               # 幾天內的同標題視為重複
 # 有免費額度的來源：每天最多幾次、兩次至少間隔幾秒
 # 間隔比 15、45 分鐘略短，是因為排程每次開始的時間會差幾秒
@@ -258,7 +259,7 @@ class State:
                 self.data = json.load(f)
         except (OSError, ValueError):
             self.data = {}
-        for key in ("done", "pushed", "keywords", "turns", "fails"):
+        for key in ("done", "pushed", "keywords", "turns", "fails", "seen", "hush"):
             self.data.setdefault(key, {})
 
     def code(self, text):
@@ -274,7 +275,7 @@ class State:
         self.data[table].pop(self.code(text), None)
 
     def save(self):
-        for table in ("done", "pushed"):
+        for table in ("done", "pushed", "seen", "hush"):
             self.data[table] = {k: t for k, t in self.data[table].items() if t > time.time() - 10 * DAY}
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with open(self.path + ".tmp", "w", encoding="utf-8") as f:
@@ -337,7 +338,7 @@ class Run:
         self.tg, self.notion, self.state, self.keys = telegram, notion, state, keys
         self.settings, self.setting_pages, self.feeds, self.known = dict(SETTINGS), {}, [], Known(False)
         self.ok, self.failed, self.skipped = [], {}, []
-        self.pushed = self.written = self.unwritten = self.undecoded = 0
+        self.pushed = self.written = self.unwritten = self.undecoded = self.waiting = 0
 
     def attempt(self, name, function, *args):
         """執行一個來源，失敗回傳 None。"""
@@ -430,14 +431,26 @@ class Run:
                 picked[key] = i
         fresh = self.unique(picked.values())
 
-        redirects = [i["url"] for i in fresh if sources.google_id(i["url"])]
+        # Google 轉址一次還原太多會被限流。還原不了的先等下一輪，最多等 GOOGLE_WAIT 秒，之後才用轉址存
+        redirects = sorted([i["url"] for i in fresh if sources.google_id(i["url"])],
+                           key=lambda u: next(i["when"] or 0 for i in fresh if i["url"] == u), reverse=True)
         solved = sources.decode_google(redirects) if redirects else {}
-        self.undecoded = len(redirects) - len(solved)
+        waiting, now = [], time.time()
         for i in fresh:
+            google = "google:" + url_key(i["url"])
+            # 新關鍵字補抓時等待的項目，之後還原了也不推播，避免第二輪才大量推播
+            i["hush"] = self.state.has("hush", google)
             if i["url"] in solved:
                 i["url"] = solved[i["url"]]
                 i["aliases"].append(url_key(i["url"]))
-        fresh = [i for i in fresh if not self.state.has("done", url_key(i["url"]))]
+            elif sources.google_id(i["url"]):
+                seen = self.state.data["seen"].setdefault(self.state.code("google:" + url_key(i["url"])), int(now))
+                if now - seen < GOOGLE_WAIT:
+                    waiting.append(i)
+                    if tasks[i["task"]]["new"] or i["preview"]:
+                        self.state.mark("hush", google)
+        self.undecoded, self.waiting = len(redirects) - len(solved) - len(waiting), len(waiting)
+        fresh = [i for i in fresh if i not in waiting and not self.state.has("done", url_key(i["url"]))]
         for p in self.notion.posts_with([i["url"] for i in fresh]) if fresh else []:
             self.known.add(p["url"], p["title"], p["platform"], p["media"])
         return self.unique(fresh)
@@ -475,7 +488,8 @@ class Run:
         items = sorted(items, key=lambda i: i["when"] or time.time(), reverse=True)
         already = [i for i in items if any(self.state.has("pushed", k) for k in i["aliases"])]
         items = [i for i in items if i not in already]
-        quiet = []                                       # 只存 Notion、不推播的
+        quiet = [i for i in items if i.get("hush")]      # 只存 Notion、不推播的
+        items = [i for i in items if not i.get("hush")]
         if yes(self.settings["暫停推播"]):
             items, quiet = [], items
         elif yes(self.settings["只推標題有關鍵字"]):
@@ -577,7 +591,8 @@ class Run:
     def report(self):
         lines = ["Telegram 推播：%d 則內容（%d 則訊息）" % (self.pushed, self.tg.messages),
                  "Notion 寫入：%d 則，失敗 %d 則" % (self.written, self.unwritten),
-                 "Google 轉址還原不了：%d 則" % self.undecoded,
+                 "Google 轉址還原不了、直接存轉址：%d 則" % self.undecoded,
+                 "Google 轉址等下一輪再還原：%d 則" % self.waiting,
                  "成功的來源：%d 個" % len(set(self.ok) - set(self.failed)),
                  "失敗的來源：" + ("；".join("%s（%s）" % f for f in self.failed.items()) or "無"),
                  "沒有金鑰而略過：" + ("、".join(self.skipped) or "無")]

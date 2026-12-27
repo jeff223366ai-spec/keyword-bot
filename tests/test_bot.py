@@ -242,14 +242,36 @@ class BotTest(unittest.TestCase):
         self.run_bot()
         self.assertEqual(len(self.world.rows), 2)
 
-    def test_google_decode_failure_keeps_redirect_and_is_not_repeated(self):
+    def test_google_decode_failure_waits_then_keeps_redirect(self):
+        self.world.decode_works = False
+        self.world.google = [(KEYWORD + " - 乙報", "https://news.google.com/rss/articles/A?oc=5", 60, "乙報")]
+        self.run_bot()
+        self.assertEqual(self.world.rows, [])           # 先等下一輪
+        self.assertIn("等下一輪再還原：1", self.log)
+        with mock.patch.object(bot, "GOOGLE_WAIT", 0):
+            self.run_bot()
+        self.assertEqual(self.world.row_urls(), ["https://news.google.com/rss/articles/A?oc=5"])
+        self.world.decode_works = True
+        self.run_bot()                                   # 存過了就不再處理
+        self.assertEqual(len(self.world.rows), 1)
+
+    def test_new_keyword_backlog_is_not_pushed_later(self):
+        self.world.decode_works = False
+        self.world.google = [(KEYWORD + "%d - 乙報" % n, "https://news.google.com/rss/articles/A%d?oc=5" % n, 60, "乙報")
+                             for n in range(10)]
+        self.run_bot()
+        self.world.decode_works = True
+        self.run_bot()
+        self.assertEqual(len(self.world.rows), 10)
+        self.assertEqual("".join(self.world.messages).count("real.tw"), 0)
+
+    def test_google_decode_recovers_next_run(self):
         self.world.decode_works = False
         self.world.google = [(KEYWORD + " - 乙報", "https://news.google.com/rss/articles/A?oc=5", 60, "乙報")]
         self.run_bot()
         self.world.decode_works = True
         self.run_bot()
-        self.assertEqual(len(self.world.rows), 1)
-        self.assertIn("還原不了：0", self.log)
+        self.assertEqual(self.world.row_urls(), ["https://real.tw/A"])
 
     def test_same_title_switch(self):
         same = [(KEYWORD, "https://a.tw/1", 60, ""), (KEYWORD, "https://a.tw/other", 70, "")]
@@ -369,7 +391,7 @@ class BotTest(unittest.TestCase):
     def test_add_keyword_from_telegram_and_scan_same_run(self):
         self.warm()
         self.world.feed = [("台中捷運延伸", "https://a.tw/9", 60, "")]
-        self.world.say("台中捷運|中捷")
+        self.world.say("/add 台中捷運|中捷")
         self.run_bot()
         self.assertEqual([t["text"] for t in self.world.tasks], [KEYWORD, "台中捷運|中捷"])
         self.assertIn("已加入第 2 個", self.world.messages[0])
@@ -387,10 +409,10 @@ class BotTest(unittest.TestCase):
 
     def test_keyword_commands(self):
         self.world.tasks.append({"text": "乙", "platforms": ["新聞"], "last": None})
-        for text in ("/list", "/pause 2", "/platform 1 新聞 ptt", "/del 9", "/del 2", "立委補選", "/nope"):
+        for text in ("/list", "/pause 2", "/platform 1 新聞 ptt", "/del 9", "/del 2", "/add 立委補選", "/nope", "完成"):
             self.world.say(text)
         self.run_bot()
-        listing, paused, platform, bad, deleted, dup, unknown = self.world.messages[:7]
+        listing, paused, platform, bad, deleted, dup, unknown, hint = self.world.messages[:8]
         self.assertIn("2. <b>乙</b>", listing)
         self.assertIn("已暫停", paused)
         self.assertEqual(self.world.tasks[0]["platforms"], ["新聞", "PTT"])
@@ -398,6 +420,8 @@ class BotTest(unittest.TestCase):
         self.assertTrue(self.world.tasks[1]["gone"])
         self.assertIn("已經是第 1 個", dup)
         self.assertIn("沒有這個指令", unknown)
+        self.assertIn("/add 完成", hint)
+        self.assertEqual(len(self.world.tasks), 2)          # 隨手打的字不會被加進去
 
     def test_settings_commands(self):
         for text in ("/mute", "/quiet 23-7", "/title on", "/same on", "/boards add Stock", "/boards del Gossiping",
