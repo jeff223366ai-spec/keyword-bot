@@ -45,7 +45,7 @@ TITLE_DAYS = 7               # 幾天內的同標題視為重複
 QUOTA = {"youtube": (95, 885),           # YouTube 搜尋每天 100 次，約每 15 分鐘一次
          "web": (32, 44 * 60)}           # Tavily 每月 1,000 次，約每 45 分鐘一次
 # Notion「機器人設定」資料庫沒有這一列時用的預設值。在 Telegram 或 Notion 都能改
-SETTINGS = {"暫停推播": "否", "靜音時段": "", "只推標題有關鍵字": "否", "不同媒體同標題全部保留": "否",
+SETTINGS = {"暫停推播": "否", "靜音時段": "", "只推標題有關鍵字": "否", "不同媒體同標題全部保留": "是",
             "PTT 看板": "Gossiping, HatePolitics, TaichungBun, Lifeismoney"}
 PLATFORM = {"rss": "新聞", "news": "新聞", "ptt": "PTT", "youtube": "YouTube", "web": "論壇"}
 ICONS = {"新聞": "🗞", "PTT": "💬", "YouTube": "🎬", "論壇": "🌐"}

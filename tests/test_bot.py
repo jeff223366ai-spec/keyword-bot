@@ -502,11 +502,11 @@ class BotTest(unittest.TestCase):
         self.run_bot()
         keys = self.world.buttons(0)
         self.world.markups.clear()
-        for name in ("🔕 暫停推播", "🎯 只推標題符合：關", "📰 同標題全保留：關", "🌙 靜音時段：無", "💬 PTT 看板", "🗞 媒體來源"):
+        for name in ("🔕 暫停推播", "🎯 只推標題符合：關", "📰 同標題全保留：開", "🌙 靜音時段：無", "💬 PTT 看板", "🗞 媒體來源"):
             self.world.tap(keys[name])
         self.run_bot()
         self.assertEqual((self.world.settings["暫停推播"], self.world.settings["只推標題有關鍵字"],
-                          self.world.settings["不同媒體同標題全部保留"]), ("是", "是", "是"))
+                          self.world.settings["不同媒體同標題全部保留"]), ("是", "是", "否"))
         prompts = [m for m in self.world.markups if m and "force_reply" in m]
         self.assertEqual(len(prompts), 1)
         boards = self.world.buttons(-2)

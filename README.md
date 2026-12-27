@@ -34,7 +34,7 @@ Telegram 的按鈕和指令在每一輪開始時處理，所以第一次回覆�
 | 暫停推播 | 否 | `/mute`、`/unmute`（暫停時仍會存進 Notion） |
 | 靜音時段 | 無 | `/quiet 23-7`、`/quiet off` |
 | 只推標題有關鍵字 | 否 | `/title on`、`/title off` |
-| 不同媒體同標題全部保留 | 否 | `/same on`、`/same off` |
+| 不同媒體同標題全部保留 | 是 | `/same on`、`/same off` |
 | PTT 看板 | Gossiping、HatePolitics、TaichungBun、Lifeismoney | `/boards add Stock`、`/boards del Stock` |
 | 媒體來源 | 43 家 | `/feeds`、`/feeds add 網址`、`/feeds off 3`、`/feeds on 3` |
 
@@ -44,7 +44,7 @@ Telegram 的按鈕和指令在每一輪開始時處理，所以第一次回覆�
 ## 規則
 - 只收 48 小時內的內容。來源沒寫時間的也收，發布時間留空。
 - 同一網址只留一列、只推一次，以 Notion 裡的「原文連結」為準。
-- 同標題 7 天內只留第一家，除非打開「不同媒體同標題全部保留」。
+- 「不同媒體同標題全部保留」打開時（預設），不同網址的同標題報導各自推播、各寫一列；同一網址仍只留一列。關掉時，同標題 7 天內只留第一家。
 - 新關鍵字第一輪只推最新 3 則，其餘直接存進 Notion。之後每個關鍵字每輪最多推 30 則，超過的也直接存進 Notion。
 - Google 新聞轉址會還原成媒體網址，還原不了的保留轉址。
 - YouTube 和論壇有免費額度，每次查一個關鍵字，輪流進行：YouTube 約每 15 分鐘一次，論壇約每 45 分鐘一次。
