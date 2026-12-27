@@ -1,0 +1,27 @@
+name: 防止排程被停用
+# 公開 repo 連續 60 天沒有活動，GitHub 會停用排程。
+# 每週檢查一次，超過 30 天沒有新的 commit 就自動補一個。
+on:
+  schedule:
+    - cron: "27 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          age=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          echo "上一個 commit 是 $age 天前"
+          if [ "$age" -lt 30 ]; then exit 0; fi
+          date -u +%F > .github/last-active
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/last-active
+          git commit -m "保持排程啟用"
+          git push

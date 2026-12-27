@@ -1,0 +1,47 @@
+name: 輿情機器人
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # 每 5 分鐘，GitHub 允許的最短間隔
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 要做什麼
+        type: choice
+        default: run
+        options: [run, check, discover]
+
+permissions:
+  contents: read
+
+concurrency:          # 上一輪還沒跑完就排隊，不會兩輪同時跑而重複推播
+  group: bot-${{ inputs.mode || 'run' }}
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/cache/restore@v6
+        with:
+          path: state
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-
+      - run: python bot.py "$MODE"
+        env:
+          MODE: ${{ inputs.mode || 'run' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && hashFiles('state/state.json') != '' }}
+        with:
+          path: state
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}

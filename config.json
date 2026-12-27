@@ -1,0 +1,23 @@
+{
+  "keep_same_title": false,
+  "ptt_boards": ["Gossiping", "HatePolitics", "TaichungBun", "Lifeismoney"],
+  "notion": {
+    "tasks": "43f99069-3c34-81d7-b45b-000b0cdd9ab7",
+    "posts": "43f99069-3c34-81bb-af26-000b1c93b994"
+  },
+  "feeds": [
+    ["自由時報", "https://news.ltn.com.tw/rss/all.xml"],
+    ["自由時報 地方", "https://news.ltn.com.tw/rss/local.xml"],
+    ["新頭殼", "https://newtalk.tw/rss/all"],
+    ["中央社 地方", "https://feeds.feedburner.com/rsscna/local"],
+    ["ETtoday", "https://feeds.feedburner.com/ettoday/realtime"],
+    ["匯流新聞網", "https://www.cnews.com.tw/feed/"],
+    ["上下游", "https://www.newsmarket.com.tw/feed/"],
+    ["Yahoo 新聞", "https://tw.news.yahoo.com/rss"],
+    ["Mobile01 新聞", "https://www.mobile01.com/rss/news.xml"],
+    ["聯合新聞網", "https://udn.com/sitemap/gnews/2"],
+    ["中時新聞網", "https://www.chinatimes.com/sitemaps/sitemap_todaynews.xml"],
+    ["NOWnews", "https://www.nownews.com/newsSitemap-daily.xml"],
+    ["TVBS", "https://news.tvbs.com.tw/sitemap/news-sitemap"]
+  ]
+}
