@@ -66,6 +66,8 @@ class World:
         if service == "Telegram":
             if url.endswith("getChat"):
                 return {"result": {}}
+            if url.endswith("getUpdates"):
+                return {"result": self.updates}
             if self.telegram_down:
                 raise bot.ApiError("Telegram", 502)
             self.messages.append(body["text"])
@@ -306,6 +308,14 @@ class BotTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"NOTION_TOKEN": ""}):
             self.run_bot(code=1)
         self.assertIn("NOTION_TOKEN", self.log)
+
+    def test_chatid_is_sent_privately(self):
+        self.world.updates = [{"message": {"chat": {"id": 987654}}}, {"message": {"chat": {"id": 987654}}}, {"edited": 1}]
+        with mock.patch.object(sys, "argv", ["bot.py", "chatid"]):
+            self.run_bot()
+        self.assertEqual(len(self.world.messages), 1)
+        self.assertIn("987654", self.world.messages[0])
+        self.assertNotIn("987654", self.log)
 
     def test_crash_does_not_leak(self):
         with mock.patch.object(bot.Run, "pick", side_effect=ValueError(KEYWORD)):

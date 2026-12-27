@@ -8,7 +8,7 @@ on:
         description: 要做什麼
         type: choice
         default: run
-        options: [run, check, discover]
+        options: [run, check, discover, chatid]
 
 permissions:
   contents: read

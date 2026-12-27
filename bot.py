@@ -2,6 +2,7 @@
 
     python3 bot.py run        跑一輪（GitHub Actions 定時執行的就是這個）
     python3 bot.py check      測試每個來源抓不抓得到，不需要金鑰
+    python3 bot.py chatid     請機器人把 Chat ID 回給傳過訊息的人
     python3 bot.py discover   盤點還有哪些台灣媒體可以訂閱，不需要金鑰
 
 執行紀錄是公開的，所以只寫來源名稱和數量，不寫關鍵字、標題或網址。
@@ -601,9 +602,28 @@ def discover():
     summary(["可以加進 config.json 的媒體：%d 家" % len(found)] + [json.dumps(f, ensure_ascii=False) for f in found])
 
 
+def chatid():
+    """請機器人把 Chat ID 直接回給傳過訊息的人。編號只出現在 Telegram，不會出現在公開紀錄。"""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        raise Stop("GitHub Secrets 還沒設定：TELEGRAM_BOT_TOKEN")
+    try:
+        updates = Telegram(token, "").call("getUpdates", allowed_updates=["message"])
+        chats = {u["message"]["chat"]["id"] for u in updates if "message" in u}
+        for chat in chats:
+            Telegram(token, chat).send("這個對話的 Chat ID：<code>%d</code>\n請存進 GitHub Secrets 的 TELEGRAM_CHAT_ID。" % chat)
+    except ApiError as e:
+        raise Stop(str(e))
+    current = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    summary(["已把 Chat ID 回給 %d 個對話" % len(chats),
+             "目前的 TELEGRAM_CHAT_ID：" + ("相符" if current in map(str, chats) else "不相符"),
+             "填成機器人自己的編號：" + ("是" if current and current == token.split(":")[0] else "不是"),
+             "格式是純數字：" + ("是" if re.fullmatch(r"-?\d+", current) else "不是")])
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    commands = {"run": run, "check": check, "discover": discover}
+    commands = {"run": run, "check": check, "discover": discover, "chatid": chatid}
     name = sys.argv[1] if len(sys.argv) > 1 else "run"
     if name not in commands:
         sys.exit(__doc__)

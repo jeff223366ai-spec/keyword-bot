@@ -16,6 +16,7 @@ GitHub Actions 每 5 分鐘跑一輪：從 Notion「任務」讀啟用中的關�
 ## 手動執行
 Actions →「輿情機器人」→ Run workflow：
 - `run`：立刻跑一輪
+- `chatid`：先對機器人傳一句話再執行，機器人會把你的 Chat ID 回給你
 - `check`：測試每個來源抓不抓得到
 - `discover`：盤點還有哪些台灣媒體可以加進 `config.json`
 
