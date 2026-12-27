@@ -6,8 +6,10 @@
 """
 import html
 import logging
+import os
 import re
 import time
+import traceback
 
 import sources
 from sources import Rule, SourceError, norm
@@ -122,11 +124,40 @@ def process(run, updates):
             command = Command(run)
             changed = (command.tap(text) if tap else command.do(text, message.get("reply_to_message"))) or changed
         except Exception as e:
-            log.warning("一個指令執行失敗：%s", type(e).__name__)
-            tg.send("⚠️ 這個指令執行失敗，請稍後再試，或直接到 Notion 修改。")
+            reason = failure(e)
+            log.warning("指令 %s 執行失敗：%s（%s）", kind(text, tap, message), reason, where(e))
+            try:
+                tg.send("⚠️ 這個指令執行失敗（%s），請稍後再試，或直接到 Notion 修改。" % html.escape(short(e)))
+            except Exception:
+                pass
     if count:
         run.state.data["talk"] = int(now())
     return changed, count
+
+
+def kind(text, tap, message):
+    """指令的種類，給執行紀錄用。不含關鍵字、網址等內容。"""
+    if tap:
+        return ":".join(text.split(":")[:2])
+    asked = ((message.get("reply_to_message") or {}).get("text") or "").split("\n")[0]
+    if asked in ASK and not text.startswith("/"):
+        return "回覆 " + ASK[asked]
+    text = KEYS.get(text, text)
+    return text.split()[0][:20] if text.startswith("/") else "文字"
+
+
+def failure(e):
+    """失敗原因。Notion 只有錯誤代碼；Telegram 的說明不含訊息內容。"""
+    return str(e)[:150] if type(e).__name__ == "ApiError" else type(e).__name__
+
+
+def short(e):
+    return " ".join(str(e).split()[:3]) if type(e).__name__ == "ApiError" else "程式錯誤"
+
+
+def where(e):
+    frames = traceback.extract_tb(e.__traceback__)[-3:]
+    return " > ".join("%s:%d" % (os.path.basename(f.filename), f.lineno) for f in frames)
 
 
 def setup(run):

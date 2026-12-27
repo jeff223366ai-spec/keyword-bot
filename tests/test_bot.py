@@ -555,6 +555,14 @@ class BotTest(unittest.TestCase):
         self.assertLessEqual(self.world.waited, commands.LINGER_MAX)
         self.assertTrue(self.world.later)                # 還在操作也會先結束，交給下一輪接著聽
 
+    def test_failed_command_says_why_without_content(self):
+        self.world.say("/add 台中捷運")
+        with mock.patch.object(bot.Notion, "add_task", side_effect=bot.ApiError("Notion", 400, "validation_error")):
+            self.run_bot()
+        self.assertIn("指令 /add 執行失敗：Notion 回應 400 validation_error", self.log)
+        self.assertNotIn("台中捷運", self.log)
+        self.assertIn("⚠️ 這個指令執行失敗（Notion 回應 400）", self.world.messages[0])
+
     def test_strangers_cannot_tap(self):
         self.world.tap("t:del:t0", chat=999)
         self.run_bot()
