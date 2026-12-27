@@ -43,7 +43,8 @@ TITLE_DAYS = 7               # 幾天內的同標題視為重複
 # 有免費額度的來源：每天最多幾次、兩次至少間隔幾秒
 # 間隔比 15、45 分鐘略短，是因為排程每次開始的時間會差幾秒
 QUOTA = {"youtube": (95, 885),           # YouTube 搜尋每天 100 次，約每 15 分鐘一次
-         "web": (32, 44 * 60)}           # Tavily 每月 1,000 次，約每 45 分鐘一次
+         "web": (30, 47 * 60)}           # Tavily 每月 1,000 次，約每 48 分鐘一次，一個月最多約 930 次
+TAVILY_BUDGET = 950          # Tavily 免費額度每月 1 日重置；當月用到這裡就暫停論壇搜尋，下個月自動恢復
 # Notion「機器人設定」資料庫沒有這一列時用的預設值。在 Telegram 或 Notion 都能改
 SETTINGS = {"暫停推播": "否", "靜音時段": "", "只推標題有關鍵字": "否", "不同媒體同標題全部保留": "是",
             "PTT 看板": "Gossiping, HatePolitics, TaichungBun, Lifeismoney"}
@@ -395,14 +396,42 @@ class Run:
             if chosen and not self.keys.get(source):
                 self.skipped.append(name)
             elif chosen:
+                if source == "web" and not self.web_budget():
+                    continue
                 turn = self.my_turn(source, [t for _, t in chosen])
                 if turn:
                     task, first = turn
+                    if source == "web":
+                        self.state.data["turns"]["web_month"]["used"] += 1
                     got = self.attempt(name, function, task["rule"], self.keys[source])
                     add(tasks.index(task), got, first)
                     if got is not None:
                         self.state.mark("keywords", source + ":" + norm(task["text"]))
         return found
+
+    def web_budget(self):
+        """Tavily 這個月的額度還夠不夠。自己記每次搜尋，每天再跟 Tavily 對一次實際用量（含手動檢查用掉的）。"""
+        meter = self.state.data["turns"].setdefault("web_month", {})
+        now = dt.datetime.fromtimestamp(time.time(), dt.timezone.utc)
+        month, today = now.strftime("%Y-%m"), now.strftime("%Y-%m-%d")
+        if meter.get("month") != month:                  # 每月 1 日重置
+            meter.clear()
+            meter.update(month=month, used=0)
+        meter["budget"] = TAVILY_BUDGET
+        if meter.get("synced") != today and now.day > 1:  # 1 日 Tavily 可能還沒重置，先不對帳
+            meter["synced"] = today
+            used = sources.tavily_usage(self.keys["web"])
+            if used is not None:
+                meter["used"] = max(meter["used"], used)
+            log.info("Tavily 本月用量對帳：%s", "查不到，先用自己的計數" if used is None else "已用 %d 次" % used)
+        if meter["used"] < TAVILY_BUDGET:
+            return True
+        if not meter.get("told"):
+            meter["told"] = True
+            self.tg.send("⏸ 論壇搜尋這個月已用掉 %d 次 Tavily 免費額度，先暫停，避免超過上限。下個月 1 日會自動恢復。"
+                         % meter["used"])
+        log.info("論壇搜尋本月額度已用到 %d 次，暫停到下個月", meter["used"])
+        return False
 
     def my_turn(self, source, tasks):
         """額度有限的來源每輪查一個關鍵字，最久沒查的優先。回傳 (任務, 是不是第一次查)。"""
@@ -764,7 +793,11 @@ def check():
             extra = "，轉址還原 %d/%d" % (len(sources.decode_google(sample)), len(sample))
         return "OK   %s：%d 則%s" % (job[0], len(got), extra)
     with ThreadPoolExecutor(sources.WORKERS) as pool:
-        summary(list(pool.map(test, jobs)))
+        lines = list(pool.map(test, jobs))
+    if os.environ.get("TAVILY_API_KEY", "").strip():
+        used = sources.tavily_usage(os.environ["TAVILY_API_KEY"].strip())
+        lines.append("Tavily 本月已用：%s 次（上限 %d 次後暫停論壇搜尋）" % ("查不到" if used is None else used, TAVILY_BUDGET))
+    summary(lines)
 
 
 def discover():

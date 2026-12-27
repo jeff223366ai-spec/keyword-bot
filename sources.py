@@ -29,6 +29,7 @@ GOOGLE_DECODE = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
 BING = "https://www.bing.com/news/search"
 PTT = "https://www.ptt.cc"
 TAVILY = "https://api.tavily.com/search"
+TAVILY_USAGE = "https://api.tavily.com/usage"
 YOUTUBE = "https://www.googleapis.com/youtube/v3/search"
 
 TW = dt.timezone(dt.timedelta(hours=8))
@@ -475,8 +476,20 @@ def ptt_search(rule, board):
     return [p for p in found.values() if rule.wants(p)]
 
 
+def tavily_usage(key):
+    """Tavily 帳號這個月已用的次數。查不到就回傳 None。"""
+    try:
+        raw = fetch(TAVILY_USAGE, headers={"Authorization": "Bearer " + key})[0]
+        info = json.loads(raw.decode("utf-8"))
+    except (SourceError, ValueError):
+        return None
+    counts = [(info.get("account") or {}).get("plan_usage"), (info.get("key") or {}).get("usage")]
+    counts = [c for c in counts if isinstance(c, (int, float))]
+    return int(max(counts)) if counts else None
+
+
 def forum_search(rule, key):
-    """透過 Tavily 找論壇的公開貼文，只找得到已被收錄的。"""
+    """透過 Tavily 找論壇的公開貼文，只找得到已被收錄的。基本搜尋每次用 1 個額度（進階要 2 個）。"""
     body = {"query": rule.query(), "search_depth": "basic", "topic": "general", "max_results": 20,
             "time_range": "week", "include_published_date": True, "include_domains": list(FORUMS)}
     raw = fetch(TAVILY, json.dumps(body).encode(), {"Content-Type": "application/json",

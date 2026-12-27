@@ -41,6 +41,7 @@ class World:
         self.fail, self.decode_works = set(), True
         self.stale = False                               # Notion 還查不到剛寫入的資料
         self.telegram_down = self.notion_write_down = False
+        self.tavily_used, self.tavily_calls = None, 0
 
     def fetch(self, url, data=None, headers=None, timeout=25):
         for name in self.fail:
@@ -59,6 +60,13 @@ class World:
             return rss(self.google), url
         if url.startswith(sources.BING):
             return rss([]), url
+        if url.startswith(sources.TAVILY_USAGE):
+            if self.tavily_used is None:
+                raise sources.SourceError("網站回應 HTTP 500", 500)
+            return json.dumps({"account": {"plan_usage": self.tavily_used}, "key": {"usage": 1}}).encode(), url
+        if url.startswith(sources.TAVILY):
+            self.tavily_calls += 1
+            return json.dumps({"results": []}).encode(), url
         if url.startswith(sources.PTT):
             if "/search" in url and not self.ptt:
                 raise sources.SourceError("網站回應 HTTP 404", 404)
@@ -341,7 +349,7 @@ class BotTest(unittest.TestCase):
     def test_free_quota_with_five_minute_schedule(self):
         job = bot.Run(None, None, bot.State(self.state, "k"), {})
         start = 1800000000
-        for source, window, limit in (("youtube", 1, 100), ("web", 31, 1000)):
+        for source, window, limit in (("youtube", 1, 100), ("web", 31, bot.TAVILY_BUDGET)):
             used = []
             for tick in range(40 * 288):
                 now = start + tick * 300 + tick * 7 % 20         # 每次開始的時間差幾秒
@@ -351,6 +359,48 @@ class BotTest(unittest.TestCase):
             most = max(sum(t <= u < t + window * 86400 for u in used) for t in used[::7])
             self.assertLessEqual(most, limit)
             self.assertGreater(most, limit * 0.8)                # 也不能浪費太多
+
+    def test_forum_pauses_near_monthly_limit(self):
+        now = bot.dt.datetime.now(bot.dt.timezone.utc)
+        os.makedirs(os.path.dirname(self.state))
+        with open(self.state, "w") as f:                 # 這個月已經用了 949 次，今天也對過帳
+            json.dump({"turns": {"web_month": {"month": now.strftime("%Y-%m"), "used": 949,
+                                               "synced": now.strftime("%Y-%m-%d")}}}, f)
+        self.world.tasks[0]["platforms"].append("論壇")
+        with mock.patch.dict(os.environ, {"TAVILY_API_KEY": "VKEY"}):
+            for _ in range(3):
+                self.run_bot()
+                with open(self.state) as f:              # 讓間隔限制不擋住下一輪
+                    data = json.load(f)
+                data["turns"]["web"]["last"] = 0
+                with open(self.state, "w") as f:
+                    json.dump(data, f)
+        self.assertEqual(self.world.tavily_calls, 1)     # 用到 950 次就停
+        notices = [m for m in self.world.messages if "⏸ 論壇搜尋" in m]
+        self.assertEqual(len(notices), 1)                # 只通知一次
+        self.assertIn("950", notices[0])
+        self.world.say("/settings")
+        with mock.patch.dict(os.environ, {"TAVILY_API_KEY": "VKEY"}):
+            self.run_bot()
+        self.assertIn("論壇：本月已用 950／950 次，暫停到下個月", self.world.messages[-1])
+
+    def test_forum_budget_follows_tavily_and_resets_monthly(self):
+        tg = mock.Mock()
+        job = bot.Run(tg, None, bot.State(self.state, "k"), {"web": "VKEY"})
+        at = lambda *d: bot.dt.datetime(*d, tzinfo=bot.dt.timezone.utc).timestamp()
+        with mock.patch.object(sources, "tavily_usage", return_value=960) as usage:
+            with mock.patch.object(bot.time, "time", lambda: at(2027, 1, 15, 12)):
+                self.assertFalse(job.web_budget())       # Tavily 說已經用了 960 次（含手動檢查）
+                self.assertFalse(job.web_budget())
+            self.assertEqual((tg.send.call_count, usage.call_count), (1, 1))  # 通知一次，一天只對帳一次
+            with mock.patch.object(bot.time, "time", lambda: at(2027, 2, 1, 0, 30)):
+                self.assertTrue(job.web_budget())        # 新的月份重新計算；1 日 Tavily 可能還沒重置，先不對帳
+            self.assertEqual(usage.call_count, 1)
+            usage.return_value = 3
+            with mock.patch.object(bot.time, "time", lambda: at(2027, 2, 2, 0, 30)):
+                self.assertTrue(job.web_budget())
+        usage_meter = job.state.data["turns"]["web_month"]
+        self.assertEqual((usage_meter["month"], usage_meter["used"]), ("2027-02", 3))
 
     def test_deleted_row_does_not_come_back(self):
         self.world.feed = self.news(3)

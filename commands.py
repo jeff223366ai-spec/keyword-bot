@@ -135,6 +135,14 @@ def process(run, updates):
     return changed, count
 
 
+def forum_status(run):
+    meter = run.state.data.get("turns", {}).get("web_month") or {}
+    if "budget" not in meter:
+        return "已設定金鑰"
+    used, budget = meter.get("used", 0), meter["budget"]
+    return "本月已用 %d／%d 次%s" % (used, budget, "，暫停到下個月" if used >= budget else "")
+
+
 def kind(text, tap, message):
     """指令的種類，給執行紀錄用。不含關鍵字、網址等內容。"""
     if tap:
@@ -481,7 +489,7 @@ class Command:
                  "Muse 上次回報：%s" % (sources.iso(sources.timestamp(muse))[5:16].replace("T", " ") if sources.timestamp(muse) else "還沒有紀錄"),
                  "連續失敗的來源：%s" % (html.escape("、".join(fails)) or "無"),
                  "YouTube：%s" % ("已設定金鑰" if run.keys.get("youtube") else "沒有金鑰，未啟用"),
-                 "論壇：%s" % ("已設定金鑰" if run.keys.get("web") else "沒有金鑰，未啟用")]
+                 "論壇：%s" % (forum_status(run) if run.keys.get("web") else "沒有金鑰，未啟用")]
         mute, title, same = (self.run_yes(n) for n in ("暫停推播", "只推標題有關鍵字", "不同媒體同標題全部保留"))
         keys = [("🔔 恢復推播" if mute else "🔕 暫停推播", "s:unmute" if mute else "s:mute"),
                 ("🌙 靜音時段：%s" % (s["靜音時段"] or "無"), "go:quiet"),
