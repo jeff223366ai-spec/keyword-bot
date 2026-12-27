@@ -534,11 +534,15 @@ class BotTest(unittest.TestCase):
         self.assertIn("已加入", added)
         self.assertIn("下一輪", added)
         self.assertIn("2. <b>台中捷運</b>", listing)
-        self.assertTrue(150 <= self.world.waited <= 240, self.world.waited)  # 最後一次操作後再聽約 3 分鐘
+        self.assertTrue(150 <= self.world.waited <= commands.LINGER_MAX, self.world.waited)  # 每輪最多多聽 4 分鐘
         self.assertIn("等待後續操作", self.log)
         self.assertNotIn("台中捷運", self.log)
         polls = self.world.polls
-        self.run_bot()                                   # 沒人操作就不等
+        self.run_bot()                                   # 剛操作過，下一輪接著聽
+        self.assertGreater(self.world.polls, polls)
+        self.world.waited += commands.LINGER
+        polls = self.world.polls
+        self.run_bot()                                   # 10 分鐘沒人操作就不等
         self.assertEqual(self.world.polls, polls)
 
     def test_does_not_wait_without_commands(self):

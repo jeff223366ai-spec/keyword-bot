@@ -17,7 +17,7 @@ from sources import Rule, SourceError, norm
 log = logging.getLogger("yuqing-bot")
 
 MAX_AGE = 30 * 60            # 超過 30 分鐘的舊訊息不處理，避免以前隨手傳的字被當成關鍵字
-LINGER = 3 * 60             # 最後一次操作後再聽 3 分鐘，下一步就能馬上回應
+LINGER = 10 * 60            # 最後一次操作後 10 分鐘內都繼續聽（跨輪接力），下一步就能馬上回應
 LINGER_MAX = 4 * 60         # 每輪最多多聽 4 分鐘，不耽誤下一輪蒐集；還在操作的話下一輪會接著聽
 POLL = 25                   # 每次向 Telegram 等新訊息的秒數
 ALLOWED = ["message", "callback_query"]
@@ -38,7 +38,7 @@ ASK = {"✏️ 請輸入要新增的關鍵字": "add", "✏️ 請輸入靜音�
 HELP = """<b>按鈕怎麼用</b>
 輸入框下方的按鈕可以新增關鍵字、看清單和設定。清單和設定訊息裡的按鈕點一下就會生效。
 
-按下後會在<b>下一輪執行時</b>處理，第一次回覆最多約 5 分鐘。回覆之後的 3 分鐘內，接下來的步驟（例如輸入關鍵字、再按其他按鈕）都會馬上回應。可以一次連按好幾個，會依序處理。
+按下後會在<b>下一輪執行時</b>處理，第一次回覆最多約 5 分鐘。回覆之後的 10 分鐘內，接下來的步驟（例如輸入關鍵字、再按其他按鈕）大多會馬上回應。可以一次連按好幾個，會依序處理。
 
 <b>關鍵字寫法</b>
 <code>台中 捷運</code>　兩個都要出現
@@ -169,7 +169,7 @@ def setup(run):
             data["menu"] = 3
         if data.get("keyboard") != KEYBOARD_VERSION:
             run.tg.send("⌨️ 輸入框下方有按鈕：新增關鍵字、關鍵字清單、設定、說明。如果沒看到，點輸入框右邊的方塊圖示。\n\n"
-                        "按下後第一次回覆最多約 5 分鐘；回覆之後的 3 分鐘內，接下來的步驟都會馬上回應。", markup=KEYBOARD)
+                        "按下後第一次回覆最多約 5 分鐘；回覆之後的 10 分鐘內，接下來的步驟大多會馬上回應。", markup=KEYBOARD)
             data["keyboard"] = KEYBOARD_VERSION
     except Exception:
         pass
