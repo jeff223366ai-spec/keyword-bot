@@ -394,6 +394,8 @@ class Command:
         run, s = self.run, self.run.settings
         last = run.state.data.get("last_run")
         fails = sorted(n for n, c in run.state.data.get("fails", {}).items() if c >= 2)
+        muse = max((t["muse"] for t in self.notion.tasks(everything=True) if t["muse"]), default=None,
+                   key=lambda x: sources.timestamp(x) or 0)
         lines = ["<b>目前設定</b>",
                  "推播：%s" % ("暫停中" if self.run_yes("暫停推播") else "開啟"),
                  "靜音時段：%s" % html.escape(s["靜音時段"] or "沒有"),
@@ -404,6 +406,7 @@ class Command:
                  "",
                  "<b>運作狀況</b>",
                  "上一輪：%s" % (sources.iso(last)[5:16].replace("T", " ") if last else "還沒有紀錄"),
+                 "Muse 上次回報：%s" % (sources.iso(sources.timestamp(muse))[5:16].replace("T", " ") if sources.timestamp(muse) else "還沒有紀錄"),
                  "連續失敗的來源：%s" % (html.escape("、".join(fails)) or "無"),
                  "YouTube：%s" % ("已設定金鑰" if run.keys.get("youtube") else "沒有金鑰，未啟用"),
                  "論壇：%s" % ("已設定金鑰" if run.keys.get("web") else "沒有金鑰，未啟用")]

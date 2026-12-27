@@ -38,6 +38,9 @@ Telegram 的按鈕和指令在每一輪開始時處理，所以回覆最多要�
 | PTT 看板 | Gossiping、HatePolitics、TaichungBun、Lifeismoney | `/boards add Stock`、`/boards del Stock` |
 | 媒體來源 | 43 家 | `/feeds`、`/feeds add 網址`、`/feeds off 3`、`/feeds on 3` |
 
+## Muse
+機器人不會連到 Muse。Muse 依自己的排程把 Threads、Instagram 貼文寫進 Notion「輿情」（「由誰蒐集」填 Muse），機器人每輪讀出還沒推過的，推到 Telegram。沒有「原文連結」的不推。執行狀態遺失時，已在 Notion 的 Muse 貼文不會補推，避免重複。
+
 ## 規則
 - 只收 48 小時內的內容。來源沒寫時間的也收，發布時間留空。
 - 同一網址只留一列、只推一次，以 Notion 裡的「原文連結」為準。

@@ -155,8 +155,18 @@ class World:
         wanted = [f["url"]["equals"] for f in body["filter"].get("or", [])]
         return {"has_more": False, "results": [{"properties": {
             "原文連結": r["原文連結"], "標題": text("title", r["標題"]), "平台": r["平台"],
-            "媒體或作者": text("rich_text", r["媒體或作者"])}} for r in self.rows
+            "媒體或作者": text("rich_text", r["媒體或作者"]), "關鍵字": text("rich_text", r["關鍵字"]),
+            "由誰蒐集": r["由誰蒐集"], "發布時間": r.get("發布時間", {"date": None}),
+            "讚數": r.get("讚數", {"number": None}), "留言數": r.get("留言數", {"number": None})}} for r in self.rows
             if not self.stale and (not wanted or r["原文連結"]["url"] in wanted)]}
+
+    def muse(self, n, title=None, **extra):
+        """Muse 直接寫進 Notion 的一列。"""
+        rich = lambda value: [{"text": {"content": value}}]
+        self.rows.append(dict({
+            "標題": {"title": rich(title or "%s貼文%d" % (KEYWORD, n))}, "平台": {"select": {"name": "Threads"}},
+            "原文連結": {"url": "https://www.threads.com/@a/post/%d" % n}, "媒體或作者": {"rich_text": rich("@a")},
+            "關鍵字": {"rich_text": rich(KEYWORD)}, "由誰蒐集": {"select": {"name": "Muse"}}}, **extra))
 
     def row_urls(self):
         return [r["原文連結"]["url"] for r in self.rows]
@@ -508,6 +518,60 @@ class BotTest(unittest.TestCase):
         self.world.tap("t:del:t0", chat=999)
         self.run_bot()
         self.assertFalse(self.world.tasks[0].get("gone"))
+
+    def test_muse_posts_pushed_once(self):
+        self.warm()
+        self.world.muse(1, **{"讚數": {"number": 98}, "留言數": {"number": 0},
+                              "發布時間": {"date": {"start": "2026-12-27T08:53:00.000Z"}}})
+        self.world.muse(1)                               # Muse 重複寫了同一篇
+        self.world.muse(2, **{"原文連結": {"url": None}})   # 沒有連結的不推
+        self.world.muse(3, **{"由誰蒐集": {"select": {"name": "Duet 補查"}}})
+        self.run_bot()
+        self.run_bot()
+        self.assertEqual(len(self.world.messages), 1)
+        self.assertEqual(self.world.messages[0].count("threads.com"), 1)
+        self.assertIn("12/27 16:53・讚 98</i>", self.world.messages[0])
+        self.assertNotIn("留言", self.world.messages[0])
+        self.assertEqual(len(self.world.rows), 4)        # 不會再寫一次
+        self.assertNotIn("threads.com", self.log)
+
+    def test_muse_not_repushed_when_state_is_lost(self):
+        self.world.muse(1)
+        self.run_bot()
+        self.assertNotIn("threads.com", "".join(self.world.messages))
+
+    def test_muse_works_without_bot_platforms_or_sources(self):
+        self.warm()
+        self.world.fail = {"http"}                       # 所有來源都抓不到
+        self.world.muse(1)
+        self.run_bot(1)
+        self.assertIn("threads.com", self.world.messages[0])
+        self.world.tasks[0]["platforms"] = ["Threads"]
+        self.world.muse(2)
+        self.run_bot()
+        self.assertIn("post/2", self.world.messages[-1])
+
+    def test_muse_retried_when_telegram_down(self):
+        self.warm()
+        self.world.muse(1)
+        self.world.telegram_down = True
+        self.run_bot(1)
+        self.world.telegram_down = False
+        self.run_bot()
+        self.assertEqual(len(self.world.messages), 1)
+
+    def test_muse_follows_push_settings(self):
+        self.warm()
+        self.world.settings["暫停推播"] = "是"
+        self.world.muse(1)
+        self.run_bot()
+        self.world.settings.update({"暫停推播": "否", "只推標題有關鍵字": "是"})
+        self.world.muse(2, "沒有提到的摘要")
+        self.world.muse(3)
+        self.run_bot()
+        self.assertEqual(len(self.world.messages), 1)
+        self.assertIn("post/3", self.world.messages[0])
+        self.assertNotIn("post/2", self.world.messages[0])
 
     def test_mute_saves_without_pushing(self):
         self.warm()

@@ -49,6 +49,7 @@ SETTINGS = {"暫停推播": "否", "靜音時段": "", "只推標題有關鍵字
             "PTT 看板": "Gossiping, HatePolitics, TaichungBun, Lifeismoney"}
 PLATFORM = {"rss": "新聞", "news": "新聞", "ptt": "PTT", "youtube": "YouTube", "web": "論壇"}
 ICONS = {"新聞": "🗞", "PTT": "💬", "YouTube": "🎬", "論壇": "🌐"}
+MUSE_ICONS = {"Threads": "🧵", "Instagram": "📷", "Facebook": "👥"}   # 由 Muse 寫進 Notion，機器人只負責推播
 
 log = logging.getLogger("yuqing-bot")
 
@@ -158,7 +159,8 @@ class Notion:
             tasks.append({"page": page["id"], "text": plain(props["關鍵字"]).strip(),
                           "on": (props["狀態"]["select"] or {}).get("name") == "啟用",
                           "platforms": {o["name"] for o in props["平台"]["multi_select"]},
-                          "new": not props["機器人最後執行"]["date"]})
+                          "new": not props["機器人最後執行"]["date"],
+                          "muse": ((props.get("Muse最後執行") or {}).get("date") or {}).get("start")})
         return tasks
 
     def add_task(self, text, platforms):
@@ -220,7 +222,10 @@ class Notion:
     def post(page):
         props = page["properties"]
         return {"url": props["原文連結"]["url"] or "", "title": plain(props["標題"]),
-                "platform": (props["平台"]["select"] or {}).get("name", ""), "media": plain(props["媒體或作者"])}
+                "platform": (props["平台"]["select"] or {}).get("name", ""), "media": plain(props["媒體或作者"]),
+                "by": (props["由誰蒐集"]["select"] or {}).get("name", ""), "keyword": plain(props["關鍵字"]).strip(),
+                "published": (props["發布時間"]["date"] or {}).get("start"),
+                "likes": props["讚數"]["number"], "comments": props["留言數"]["number"]}
 
     def add_post(self, i):
         text = rich
@@ -340,7 +345,7 @@ class Run:
         self.tg, self.notion, self.state, self.keys = telegram, notion, state, keys
         self.settings, self.setting_pages, self.feeds, self.known = dict(SETTINGS), {}, [], Known(False)
         self.ok, self.failed, self.skipped = [], {}, []
-        self.pushed = self.written = self.unwritten = self.undecoded = self.waiting = 0
+        self.pushed = self.written = self.unwritten = self.undecoded = self.waiting = self.muse = 0
 
     def attempt(self, name, function, *args):
         """執行一個來源，失敗回傳 None。"""
@@ -527,7 +532,40 @@ class Run:
         for i in part:
             self.write(i)
 
+    def relay(self, posts, fresh_state):
+        """把 Muse 寫進 Notion 的新貼文推到 Telegram。已經在 Notion 了，所以不用再寫。"""
+        groups, batch = {}, set()
+        for p in posts:
+            key = url_key(p["url"])
+            if p["by"] != "Muse" or not p["url"] or not p["title"] or key in batch or self.state.has("done", key):
+                continue
+            batch.add(key)
+            when = sources.timestamp(p["published"])
+            item = {"url": p["url"], "title": p["title"], "platform": p["platform"], "author": p["media"], "when": when,
+                    # 只有日期的照原樣，有時間的換成台北時間
+                    "published": sources.iso(when) if when else p["published"],
+                    "likes": p["likes"], "comments": p["comments"], "aliases": [key], "saved": True}
+            rules = [Rule(k) for k in p["keyword"].split("、")]
+            silent = (fresh_state or self.state.has("pushed", key)     # 小抄遺失時不知道推過哪些，寧可不重推
+                      or yes(self.settings["暫停推播"])
+                      or yes(self.settings["只推標題有關鍵字"]) and not any(r.matches(norm(p["title"])) for r in rules))
+            if silent:
+                self.finish(item)
+            else:
+                groups.setdefault(p["keyword"] or "Muse", []).append(item)
+        for keyword, items in groups.items():
+            items.sort(key=lambda i: i["when"] or time.time(), reverse=True)
+            loud, rest = items[:MAX_PUSH], items[MAX_PUSH:]
+            for start in range(0, len(loud), PER_MESSAGE):
+                last = start + PER_MESSAGE >= len(loud)
+                self.push({"text": keyword}, loud[start:start + PER_MESSAGE], False, len(rest) if last else 0)
+            self.muse += len(loud)
+            for i in rest:
+                self.finish(i)
+
     def write(self, i):
+        if i.get("saved"):
+            return self.finish(i)
         try:
             self.notion.add_post(i)
         except ApiError as e:
@@ -563,7 +601,10 @@ class Run:
         self.load_settings()
         if commands.handle(self):                        # 先處理 Telegram 指令，設定改了就重讀
             self.load_settings()
+        fresh_state = "last_run" not in self.state.data
         self.state.data["last_run"] = int(time.time())
+        posts = list(self.notion.recent_posts())
+        self.relay(posts, fresh_state)                   # 就算只勾 Threads、IG、FB，或來源都抓不到，Muse 的也要推
         tasks = []
         for number, task in enumerate(self.notion.tasks(), 1):
             task["rule"] = Rule(task["text"])
@@ -578,7 +619,7 @@ class Run:
         log.info("啟用中的任務：%d 個", len(tasks))
         if not tasks:
             return
-        for p in self.notion.recent_posts():
+        for p in posts:
             self.known.add(p["url"], p["title"], p["platform"], p["media"])
         found = self.collect(tasks)
         if not self.ok:
@@ -593,6 +634,7 @@ class Run:
     def report(self):
         lines = ["Telegram 推播：%d 則內容（%d 則訊息）" % (self.pushed, self.tg.messages),
                  "Notion 寫入：%d 則，失敗 %d 則" % (self.written, self.unwritten),
+                 "其中由 Muse 蒐集：%d 則" % self.muse,
                  "Google 轉址還原不了、直接存轉址：%d 則" % self.undecoded,
                  "Google 轉址等下一輪再還原：%d 則" % self.waiting,
                  "成功的來源：%d 個" % len(set(self.ok) - set(self.failed)),
@@ -629,8 +671,10 @@ def digest(keyword, items, first, more):
         link = url if len(i["url"]) <= 160 else '<a href="%s">🔗 開啟原文</a>' % url
         if len(i["url"]) > 1500:
             link = "（網址過長，請到 Notion 開啟）"
-        lines.append("%s <b>%s</b>\n<i>%s%s</i>\n%s" % (
-            ICONS[i["platform"]], html.escape(i["title"][:150]), html.escape(i["author"][:40]), when.rstrip(), link))
+        counts = "".join("・%s %d" % (name, i[k]) for name, k in (("讚", "likes"), ("留言", "comments")) if i.get(k))
+        lines.append("%s <b>%s</b>\n<i>%s%s%s</i>\n%s" % (
+            ICONS.get(i["platform"]) or MUSE_ICONS.get(i["platform"], "📌"), html.escape(i["title"][:150]),
+            html.escape(i["author"][:40]), when.rstrip(), counts, link))
     if more:
         lines.append("另有 %d 則已直接存進 Notion，不逐則通知。" % more)
     return "\n\n".join(lines)

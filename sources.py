@@ -165,6 +165,16 @@ def iso(stamp):
     return dt.datetime.fromtimestamp(stamp, TW).isoformat(timespec="seconds") if stamp else None
 
 
+def timestamp(text):
+    """Notion 的時間轉成秒數。沒有時間或只有日期就回傳 None。"""
+    if not text or "T" not in text:
+        return None
+    try:
+        return dt.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def parse_time(text, zone=TW):
     """回傳時間戳記。沒寫時區的當成台北時間（來源幾乎都是台灣媒體）。"""
     text = (text or "").strip()
