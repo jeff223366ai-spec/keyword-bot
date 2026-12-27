@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import commands
 import sources
 from sources import DAY, MAX_AGE, Rule, SourceError, norm, title_key
 
@@ -42,6 +43,9 @@ TITLE_DAYS = 7               # 幾天內的同標題視為重複
 # 間隔比 15、45 分鐘略短，是因為排程每次開始的時間會差幾秒
 QUOTA = {"youtube": (95, 885),           # YouTube 搜尋每天 100 次，約每 15 分鐘一次
          "web": (32, 44 * 60)}           # Tavily 每月 1,000 次，約每 45 分鐘一次
+# Notion「機器人設定」資料庫沒有這一列時用的預設值。在 Telegram 或 Notion 都能改
+SETTINGS = {"暫停推播": "否", "靜音時段": "", "只推標題有關鍵字": "否", "不同媒體同標題全部保留": "否",
+            "PTT 看板": "Gossiping, HatePolitics, TaichungBun, Lifeismoney"}
 PLATFORM = {"rss": "新聞", "news": "新聞", "ptt": "PTT", "youtube": "YouTube", "web": "論壇"}
 ICONS = {"新聞": "🗞", "PTT": "💬", "YouTube": "🎬", "論壇": "🌐"}
 
@@ -82,6 +86,7 @@ def call(service, method, url, body, headers):
 class Telegram:
     def __init__(self, token, chat):
         self.base, self.chat, self.messages = "%s/bot%s/" % (TELEGRAM, token), chat, 0
+        self.quiet = False                               # 靜音時段：照推，但不響鈴
 
     def call(self, method, **params):
         for attempt in range(4):
@@ -94,7 +99,7 @@ class Telegram:
                 time.sleep(min(e.retry_after + 1, 60))
 
     def send(self, text, preview=False):
-        params = {"chat_id": self.chat, "text": text, "parse_mode": "HTML",
+        params = {"chat_id": self.chat, "text": text, "parse_mode": "HTML", "disable_notification": self.quiet,
                   "link_preview_options": {"is_disabled": not preview}}
         try:
             self.call("sendMessage", **params)
@@ -128,10 +133,12 @@ class Notion:
             finally:
                 self.last = time.time()
 
-    def query(self, source, filters):
+    def query(self, source, filters=None):
         cursor = None
         while True:
-            body = {"filter": filters, "page_size": 100}
+            body = {"page_size": 100, "sorts": [{"timestamp": "created_time", "direction": "ascending"}]}
+            if filters:
+                body["filter"] = filters
             if cursor:
                 body["start_cursor"] = cursor
             got = self.call("POST", "data_sources/%s/query" % self.ids[source], body)
@@ -140,14 +147,58 @@ class Notion:
             if not got.get("has_more") or not cursor:
                 return
 
-    def tasks(self):
+    def tasks(self, everything=False):
+        """啟用中的任務。everything=True 時連暫停的也列出，順序固定（建立時間），給 /list 編號用。"""
         tasks = []
-        for page in self.query("tasks", {"property": "狀態", "select": {"equals": "啟用"}}):
+        for page in self.query("tasks", None if everything else {"property": "狀態", "select": {"equals": "啟用"}}):
             props = page["properties"]
             tasks.append({"page": page["id"], "text": plain(props["關鍵字"]).strip(),
+                          "on": (props["狀態"]["select"] or {}).get("name") == "啟用",
                           "platforms": {o["name"] for o in props["平台"]["multi_select"]},
                           "new": not props["機器人最後執行"]["date"]})
         return tasks
+
+    def add_task(self, text, platforms):
+        self.call("POST", "pages", {"parent": {"type": "data_source_id", "data_source_id": self.ids["tasks"]},
+                                    "properties": {"關鍵字": {"title": rich(text)}, "狀態": {"select": {"name": "啟用"}},
+                                                   "平台": {"multi_select": [{"name": p} for p in platforms]},
+                                                   "備註": {"rich_text": rich("從 Telegram 新增")}}})
+
+    def update(self, page, props):
+        self.call("PATCH", "pages/" + page, {"properties": props})
+
+    def trash(self, page):
+        self.call("PATCH", "pages/" + page, {"in_trash": True})
+
+    def settings(self):
+        """回傳 ({設定名稱: 值}, {設定名稱: 頁面編號})。資料庫沒有的設定用預設值。"""
+        values, pages = dict(SETTINGS), {}
+        for page in self.query("settings"):
+            props = page["properties"]
+            name = plain(props["設定"]).strip()
+            if name in SETTINGS:
+                values[name], pages[name] = plain(props["值"]).strip(), page["id"]
+        return values, pages
+
+    def set_setting(self, pages, name, value):
+        if name in pages:
+            self.update(pages[name], {"值": {"rich_text": rich(value)}})
+        else:
+            self.call("POST", "pages", {"parent": {"type": "data_source_id", "data_source_id": self.ids["settings"]},
+                                        "properties": {"設定": {"title": rich(name)}, "值": {"rich_text": rich(value)}}})
+
+    def feeds(self):
+        feeds = []
+        for page in self.query("feeds"):
+            props = page["properties"]
+            feeds.append({"page": page["id"], "name": plain(props["名稱"]).strip(), "url": props["網址"]["url"] or "",
+                          "on": (props["狀態"]["select"] or {}).get("name") == "啟用"})
+        return [f for f in feeds if f["url"]]
+
+    def add_feed(self, name, url):
+        self.call("POST", "pages", {"parent": {"type": "data_source_id", "data_source_id": self.ids["feeds"]},
+                                    "properties": {"名稱": {"title": rich(name)}, "網址": {"url": url},
+                                                   "狀態": {"select": {"name": "啟用"}}}})
 
     def recent_posts(self):
         since = dt.datetime.fromtimestamp(time.time() - (TITLE_DAYS + 1) * DAY, dt.timezone.utc).isoformat()
@@ -169,7 +220,7 @@ class Notion:
                 "platform": (props["平台"]["select"] or {}).get("name", ""), "media": plain(props["媒體或作者"])}
 
     def add_post(self, i):
-        text = lambda value: [{"text": {"content": value[:1900]}}]
+        text = rich
         props = {"標題": {"title": text(i["title"])}, "原文連結": {"url": i["url"]},
                  "平台": {"select": {"name": i["platform"]}}, "媒體或作者": {"rich_text": text(i["author"])},
                  "蒐集時間": {"date": {"start": sources.iso(time.time())}},
@@ -182,6 +233,10 @@ class Notion:
     def stamp(self, task):
         self.call("PATCH", "pages/" + task["page"],
                   {"properties": {"機器人最後執行": {"date": {"start": sources.iso(time.time())}}}})
+
+
+def rich(value):
+    return [{"text": {"content": value[:1900]}}]
 
 
 def plain(prop):
@@ -278,10 +333,10 @@ class Known:
 # ---------------------------------------------------------------- 一輪執行
 
 class Run:
-    def __init__(self, config, telegram, notion, state, keys):
-        self.config, self.tg, self.notion, self.state, self.keys = config, telegram, notion, state, keys
-        self.known = Known(config["keep_same_title"])
-        self.ok, self.failed = [], {}
+    def __init__(self, telegram, notion, state, keys):
+        self.tg, self.notion, self.state, self.keys = telegram, notion, state, keys
+        self.settings, self.setting_pages, self.feeds, self.known = dict(SETTINGS), {}, [], Known(False)
+        self.ok, self.failed, self.skipped = [], {}, []
         self.pushed = self.written = self.unwritten = self.undecoded = 0
 
     def attempt(self, name, function, *args):
@@ -308,7 +363,7 @@ class Run:
         wants = lambda platform: [(n, t) for n, t in enumerate(tasks) if platform in t["platforms"]]
         news = wants("新聞")
         if news:
-            feeds = self.config["feeds"]
+            feeds = [(f["name"], f["url"]) for f in self.feeds if f["on"]]
             with ThreadPoolExecutor(sources.WORKERS) as pool:
                 results = list(pool.map(lambda f: self.attempt("RSS " + f[0], sources.rss_feed, *f), feeds))
             entries = [i for got in results for i in got or []]
@@ -321,7 +376,7 @@ class Run:
                     # 搜尋引擎比對的是全文，所以標題沒有關鍵字也收，只排除不要的詞
                     add(n, [i for i in self.attempt(name, function, t["rule"]) or []
                             if not t["rule"].excluded(i["in_text"])])
-        for board in self.config["ptt_boards"]:
+        for board in boards(self.settings):
             for n, t in wants("PTT"):
                 add(n, self.attempt("PTT " + board, sources.ptt_search, t["rule"], board))
                 if "PTT " + board in self.failed:        # 這個板連不上，其他關鍵字就不用再試
@@ -330,7 +385,7 @@ class Run:
                                        ("web", "論壇（Tavily）", sources.forum_search)):
             chosen = wants(PLATFORM[source])
             if chosen and not self.keys.get(source):
-                self.failed[name] = "還沒有設定金鑰，略過"
+                self.skipped.append(name)
             elif chosen:
                 turn = self.my_turn(source, [t for _, t in chosen])
                 if turn:
@@ -420,6 +475,12 @@ class Run:
         items = sorted(items, key=lambda i: i["when"] or time.time(), reverse=True)
         already = [i for i in items if any(self.state.has("pushed", k) for k in i["aliases"])]
         items = [i for i in items if i not in already]
+        quiet = []                                       # 只存 Notion、不推播的
+        if yes(self.settings["暫停推播"]):
+            items, quiet = [], items
+        elif yes(self.settings["只推標題有關鍵字"]):
+            quiet = [i for i in items if not task["rule"].wants(i, strict=True)]
+            items = [i for i in items if i not in quiet]
         preview = [i for i in items if task["new"] or i["preview"]]
         normal = [i for i in items if i not in preview]
         groups = [(True, preview[:PREVIEW_COUNT], preview[PREVIEW_COUNT:]), (False, normal[:MAX_PUSH], normal[MAX_PUSH:])]
@@ -430,9 +491,9 @@ class Run:
                 self.push(task, part, first, len(silent) if last else 0)
             for i in silent:
                 self.write(i)
-        for i in already:
+        for i in already + quiet:
             self.write(i)
-        if task["new"] and not items and not already:
+        if task["new"] and not items and not already and not quiet and not yes(self.settings["暫停推播"]):
             self.tg.send("🔎 <b>%s</b>\n開始監測，目前 48 小時內沒有新內容，之後一出現就會通知。" % html.escape(task["text"]))
 
     def push(self, task, part, first, more):
@@ -476,7 +537,17 @@ class Run:
         if notices:
             self.tg.send(html.escape("來源狀態變化\n" + "\n".join(notices)))
 
+    def load_settings(self):
+        self.settings, self.setting_pages = self.notion.settings()
+        self.feeds = self.notion.feeds()
+        self.known = Known(yes(self.settings["不同媒體同標題全部保留"]))
+        self.tg.quiet = is_quiet(self.settings["靜音時段"])
+
     def go(self):
+        self.load_settings()
+        if commands.handle(self):                        # 先處理 Telegram 指令，設定改了就重讀
+            self.load_settings()
+        self.state.data["last_run"] = int(time.time())
         tasks = []
         for number, task in enumerate(self.notion.tasks(), 1):
             task["rule"] = Rule(task["text"])
@@ -508,8 +579,27 @@ class Run:
                  "Notion 寫入：%d 則，失敗 %d 則" % (self.written, self.unwritten),
                  "Google 轉址還原不了：%d 則" % self.undecoded,
                  "成功的來源：%d 個" % len(set(self.ok) - set(self.failed)),
-                 "失敗的來源：" + ("；".join("%s（%s）" % f for f in self.failed.items()) or "無")]
+                 "失敗的來源：" + ("；".join("%s（%s）" % f for f in self.failed.items()) or "無"),
+                 "沒有金鑰而略過：" + ("、".join(self.skipped) or "無")]
         summary(lines)
+
+
+def yes(value):
+    return (value or "").strip().lower() in ("是", "yes", "on", "true", "1", "開")
+
+
+def boards(settings):
+    return [b for b in re.split(r"[\s,，、]+", settings["PTT 看板"]) if b]
+
+
+def is_quiet(text, now=None):
+    """靜音時段，例如 23-7。格式不對就當成沒設定。"""
+    match = re.fullmatch(r"\s*(\d{1,2})\s*[-~～－]\s*(\d{1,2})\s*", text or "")
+    if not match:
+        return False
+    start, end = int(match.group(1)) % 24, int(match.group(2)) % 24
+    hour = (now or dt.datetime.now(sources.TW)).hour
+    return start <= hour < end if start < end else (start != end and (hour >= start or hour < end))
 
 
 def digest(keyword, items, first, more):
@@ -544,29 +634,39 @@ def load_config():
         return json.load(f)
 
 
-def run():
-    secrets = {name: os.environ.get(name, "").strip() for name in
-               ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "NOTION_TOKEN")}
+def connect(need_telegram=True):
+    names = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "NOTION_TOKEN") if need_telegram else ("NOTION_TOKEN",)
+    secrets = {name: os.environ.get(name, "").strip() for name in names}
     missing = [name for name, value in secrets.items() if not value]
     if missing:
         raise Stop("GitHub Secrets 還沒設定：" + "、".join(missing))
-    telegram = Telegram(secrets["TELEGRAM_BOT_TOKEN"], secrets["TELEGRAM_CHAT_ID"])
-    try:
-        telegram.call("getChat", chat_id=telegram.chat)
-    except ApiError as e:
-        hint = {401: "TELEGRAM_BOT_TOKEN 不正確", 404: "TELEGRAM_BOT_TOKEN 不正確",
-                400: "TELEGRAM_CHAT_ID 不正確，或還沒在 Telegram 對機器人按「開始」"}.get(e.code)
-        raise Stop(hint or str(e))
-    config = load_config()
-    state = State(STATE_FILE, secrets["NOTION_TOKEN"])
+    telegram = None
+    if need_telegram:
+        telegram = Telegram(secrets["TELEGRAM_BOT_TOKEN"], secrets["TELEGRAM_CHAT_ID"])
+        try:
+            telegram.call("getChat", chat_id=telegram.chat)
+        except ApiError as e:
+            hint = {401: "TELEGRAM_BOT_TOKEN 不正確", 404: "TELEGRAM_BOT_TOKEN 不正確",
+                    400: "TELEGRAM_CHAT_ID 不正確，或還沒在 Telegram 對機器人按「開始」"}.get(e.code)
+            raise Stop(hint or str(e))
+    return telegram, Notion(secrets["NOTION_TOKEN"], load_config()["notion"]), secrets["NOTION_TOKEN"]
+
+
+def notion_hint(e):
+    hint = {("Notion", 401): "NOTION_TOKEN 不正確",
+            ("Notion", 404): "Notion 整合還沒有「輿情工作流」頁面的權限"}.get((str(e).split()[0], e.code))
+    return Stop(hint or str(e))
+
+
+def run():
+    telegram, notion, secret = connect()
+    state = State(STATE_FILE, secret)
     keys = {"youtube": os.environ.get("YOUTUBE_API_KEY", "").strip(), "web": os.environ.get("TAVILY_API_KEY", "").strip()}
-    job = Run(config, telegram, Notion(secrets["NOTION_TOKEN"], config["notion"]), state, keys)
+    job = Run(telegram, notion, state, keys)
     try:
         job.go()
     except ApiError as e:
-        hint = {("Notion", 401): "NOTION_TOKEN 不正確",
-                ("Notion", 404): "Notion 整合還沒有「輿情工作流」頁面的權限"}.get((str(e).split()[0], e.code))
-        raise Stop(hint or str(e))
+        raise notion_hint(e)
     finally:
         state.save()
         job.report()
@@ -575,10 +675,15 @@ def run():
 
 
 def check():
-    config, rule = load_config(), Rule("台灣")
+    _, notion, _ = connect(need_telegram=False)
+    try:
+        settings, feeds = notion.settings()[0], notion.feeds()
+    except ApiError as e:
+        raise notion_hint(e)
+    rule = Rule("台灣")
     jobs = [("Bing 新聞", sources.bing_news, rule), ("Google 新聞", sources.google_news, rule)]
-    jobs += [("PTT " + b, sources.ptt_search, rule, b) for b in config["ptt_boards"]]
-    jobs += [("RSS " + name, sources.rss_feed, name, url) for name, url in config["feeds"]]
+    jobs += [("PTT " + b, sources.ptt_search, rule, b) for b in boards(settings)]
+    jobs += [("RSS " + f["name"], sources.rss_feed, f["name"], f["url"]) for f in feeds if f["on"]]
     for name, function, key in (("YouTube", sources.youtube_search, "YOUTUBE_API_KEY"),
                                 ("論壇（Tavily）", sources.forum_search, "TAVILY_API_KEY")):
         if os.environ.get(key, "").strip():
@@ -601,8 +706,13 @@ def check():
 
 
 def discover():
-    found = sources.discover(load_config()["feeds"], log.info)
-    summary(["可以加進 config.json 的媒體：%d 家" % len(found)] + [json.dumps(f, ensure_ascii=False) for f in found])
+    _, notion, _ = connect(need_telegram=False)
+    try:
+        feeds = [[f["name"], f["url"]] for f in notion.feeds()]
+    except ApiError as e:
+        raise notion_hint(e)
+    found = sources.discover(feeds, log.info)
+    summary(["可以加進 Notion「媒體來源」的媒體：%d 家" % len(found)] + [json.dumps(f, ensure_ascii=False) for f in found])
 
 
 def chatid():

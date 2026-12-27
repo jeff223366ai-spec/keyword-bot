@@ -32,6 +32,9 @@ class World:
     def __init__(self):
         self.tasks = [{"text": KEYWORD, "platforms": ["新聞", "PTT", "Threads"], "last": None}]
         self.rows, self.messages, self.stamps = [], [], 0
+        self.settings = {"PTT 看板": "Gossiping"}
+        self.feeds = [{"name": "甲報", "url": "https://a.tw/rss", "on": True}]
+        self.updates, self.said = [], []
         self.feed, self.google, self.ptt = [], [], []
         self.fail, self.decode_works = set(), True
         self.stale = False                               # Notion 還查不到剛寫入的資料
@@ -62,32 +65,78 @@ class World:
             return ('<div class="r-list-container">%s</div>' % blocks).encode(), url
         return rss(self.feed), url
 
+    def say(self, text, age=0, chat=1):
+        self.updates.append({"update_id": len(self.said) + 100, "message": {
+            "chat": {"id": chat}, "date": int(time.time() - age), "text": text}})
+        self.said.append(text)
+
     def call(self, service, method, url, body, headers):
         if service == "Telegram":
-            if url.endswith("getChat"):
-                return {"result": {}}
-            if url.endswith("getUpdates"):
-                return {"result": self.updates}
+            name = url.rsplit("/", 1)[1]
+            if name in ("getChat", "setMyCommands"):
+                return {"result": True}
+            if name == "getUpdates":
+                if "offset" in body:                     # 確認收到，之後不再回傳
+                    self.updates = [u for u in self.updates if u.get("update_id", 0) >= body["offset"]]
+                    return {"result": []}
+                return {"result": list(self.updates)}
             if self.telegram_down:
                 raise bot.ApiError("Telegram", 502)
             self.messages.append(body["text"])
             return {"result": {}}
+        text = lambda kind, value: {"type": kind, kind: [{"plain_text": x["text"]["content"]} for x in value[kind]]}
         if method == "PATCH":
-            self.stamps += 1
-            self.tasks[int(url.rsplit("/", 1)[1])]["last"] = body["properties"]["機器人最後執行"]["date"]
+            page, props = url.rsplit("/", 1)[1], body.get("properties", {})
+            kind, key = page[0], page[1:]
+            if kind == "t":
+                task = self.tasks[int(key)]
+                if body.get("in_trash"):
+                    task["gone"] = True
+                if "機器人最後執行" in props:
+                    self.stamps += 1
+                    task["last"] = props["機器人最後執行"]["date"]
+                if "狀態" in props:
+                    task["on"] = props["狀態"]["select"]["name"] == "啟用"
+                if "平台" in props:
+                    task["platforms"] = [o["name"] for o in props["平台"]["multi_select"]]
+            elif kind == "s":
+                self.settings[key] = props["值"]["rich_text"][0]["text"]["content"] if props["值"]["rich_text"] else ""
+            else:
+                self.feeds[int(key)]["on"] = props["狀態"]["select"]["name"] == "啟用"
             return {}
         if url.endswith("/pages"):
-            if self.notion_write_down:
+            where, props = body["parent"]["data_source_id"], body["properties"]
+            first = lambda name, kind: props[name][kind][0]["text"]["content"]
+            if where == "tasks":
+                self.tasks.append({"text": first("關鍵字", "title"), "last": None,
+                                   "platforms": [o["name"] for o in props["平台"]["multi_select"]]})
+            elif where == "settings":
+                self.settings[first("設定", "title")] = first("值", "rich_text")
+            elif where == "feeds":
+                self.feeds.append({"name": first("名稱", "title"), "url": props["網址"]["url"], "on": True})
+            elif self.notion_write_down:
                 raise bot.ApiError("Notion", 400, "validation_error")
-            self.rows.append(body["properties"])
+            else:
+                self.rows.append(props)
             return {}
+        title = lambda value: {"type": "title", "title": [{"plain_text": value}]}
+        words = lambda value: {"type": "rich_text", "rich_text": [{"plain_text": value}]}
+        select = lambda on: {"select": {"name": "啟用" if on else "暫停"}}
         if "/tasks/" in url:
-            return {"has_more": False, "results": [{"id": str(n), "properties": {
-                "關鍵字": {"type": "title", "title": [{"plain_text": t["text"]}]},
+            only_on = bool(body.get("filter"))
+            return {"has_more": False, "results": [{"id": "t%d" % n, "properties": {
+                "關鍵字": title(t["text"]), "狀態": select(t.get("on", True)),
                 "平台": {"multi_select": [{"name": p} for p in t["platforms"]]},
-                "機器人最後執行": {"date": t["last"]}}} for n, t in enumerate(self.tasks)]}
+                "機器人最後執行": {"date": t["last"]}}} for n, t in enumerate(self.tasks)
+                if not t.get("gone") and (t.get("on", True) or not only_on)]}
+        if "/settings/" in url:
+            return {"has_more": False, "results": [{"id": "s" + k, "properties": {"設定": title(k), "值": words(v)}}
+                                                   for k, v in self.settings.items()]}
+        if "/feeds/" in url:
+            return {"has_more": False, "results": [{"id": "f%d" % n, "properties": {
+                "名稱": title(f["name"]), "網址": {"url": f["url"]}, "狀態": select(f["on"])}}
+                for n, f in enumerate(self.feeds)]}
         wanted = [f["url"]["equals"] for f in body["filter"].get("or", [])]
-        text = lambda kind, value: {"type": kind, kind: [{"plain_text": x["text"]["content"]} for x in value[kind]]}
         return {"has_more": False, "results": [{"properties": {
             "原文連結": r["原文連結"], "標題": text("title", r["標題"]), "平台": r["平台"],
             "媒體或作者": text("rich_text", r["媒體或作者"])}} for r in self.rows
@@ -102,8 +151,7 @@ class BotTest(unittest.TestCase):
         self.world, folder = World(), tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.state = os.path.join(folder.name, "s", "state.json")
-        self.config = {"keep_same_title": False, "ptt_boards": ["Gossiping"], "notion": {"tasks": "tasks", "posts": "posts"},
-                       "feeds": [["甲報", "https://a.tw/rss"]]}
+        self.config = {"notion": {k: k for k in ("tasks", "posts", "settings", "feeds")}}
         env = {"TELEGRAM_BOT_TOKEN": "TTOKEN", "TELEGRAM_CHAT_ID": "1", "NOTION_TOKEN": "NTOKEN"}
         for patch in (mock.patch.object(sources, "fetch", self.world.fetch), mock.patch.object(bot, "call", self.world.call),
                       mock.patch.object(bot, "STATE_FILE", self.state), mock.patch.object(bot.Notion, "GAP", 0),
@@ -211,7 +259,7 @@ class BotTest(unittest.TestCase):
                 self.world.rows.clear()
                 if os.path.exists(self.state):
                     os.remove(self.state)
-                self.config["keep_same_title"] = keep
+                self.world.settings["不同媒體同標題全部保留"] = "是" if keep else "否"
                 self.world.feed, self.world.google = same, other
                 self.run_bot()
                 self.assertEqual(len(self.world.rows), expected)
@@ -234,7 +282,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual((len(self.world.rows), len(self.world.messages)), (5, 1))
 
     def test_free_quota_with_five_minute_schedule(self):
-        job = bot.Run(self.config, None, None, bot.State(self.state, "k"), {})
+        job = bot.Run(None, None, bot.State(self.state, "k"), {})
         start = 1800000000
         for source, window, limit in (("youtube", 1, 100), ("web", 31, 1000)):
             used = []
@@ -310,12 +358,79 @@ class BotTest(unittest.TestCase):
         self.assertIn("NOTION_TOKEN", self.log)
 
     def test_chatid_is_sent_privately(self):
-        self.world.updates = [{"message": {"chat": {"id": 987654}}}, {"message": {"chat": {"id": 987654}}}, {"edited": 1}]
+        self.world.say("hi", chat=987654)
+        self.world.say("hi", chat=987654)
         with mock.patch.object(sys, "argv", ["bot.py", "chatid"]):
             self.run_bot()
         self.assertEqual(len(self.world.messages), 1)
         self.assertIn("987654", self.world.messages[0])
         self.assertNotIn("987654", self.log)
+
+    def test_add_keyword_from_telegram_and_scan_same_run(self):
+        self.warm()
+        self.world.feed = [("台中捷運延伸", "https://a.tw/9", 60, "")]
+        self.world.say("台中捷運|中捷")
+        self.run_bot()
+        self.assertEqual([t["text"] for t in self.world.tasks], [KEYWORD, "台中捷運|中捷"])
+        self.assertIn("已加入第 2 個", self.world.messages[0])
+        self.assertIn("https://a.tw/9", self.world.messages[1])
+        self.assertNotIn("台中捷運", self.log)
+        self.world.messages.clear()
+        self.run_bot()                                   # 同一則指令不會處理兩次
+        self.assertEqual((len(self.world.tasks), self.world.messages), (2, []))
+
+    def test_ignores_strangers_and_old_messages(self):
+        self.world.say("陌生人的字", chat=999)
+        self.world.say("很久以前的字", age=3600)
+        self.run_bot()
+        self.assertEqual(len(self.world.tasks), 1)
+
+    def test_keyword_commands(self):
+        self.world.tasks.append({"text": "乙", "platforms": ["新聞"], "last": None})
+        for text in ("/list", "/pause 2", "/platform 1 新聞 ptt", "/del 9", "/del 2", "立委補選", "/nope"):
+            self.world.say(text)
+        self.run_bot()
+        listing, paused, platform, bad, deleted, dup, unknown = self.world.messages[:7]
+        self.assertIn("2. <b>乙</b>", listing)
+        self.assertIn("已暫停", paused)
+        self.assertEqual(self.world.tasks[0]["platforms"], ["新聞", "PTT"])
+        self.assertIn("編號", bad)
+        self.assertTrue(self.world.tasks[1]["gone"])
+        self.assertIn("已經是第 1 個", dup)
+        self.assertIn("沒有這個指令", unknown)
+
+    def test_settings_commands(self):
+        for text in ("/mute", "/quiet 23-7", "/title on", "/same on", "/boards add Stock", "/boards del Gossiping",
+                     "/feeds add https://b.tw", "/feeds off 1", "/settings", "/help"):
+            self.world.say(text)
+        self.run_bot()
+        self.assertEqual(self.world.settings, {"PTT 看板": "Stock", "暫停推播": "是", "靜音時段": "23-7",
+                                               "只推標題有關鍵字": "是", "不同媒體同標題全部保留": "是"})
+        self.assertEqual([(f["url"], f["on"]) for f in self.world.feeds], [("https://a.tw/rss", False), ("https://b.tw", True)])
+        self.assertIn("暫停中", self.world.messages[8])
+
+    def test_mute_saves_without_pushing(self):
+        self.warm()
+        self.world.settings["暫停推播"] = "是"
+        self.world.feed = self.news(3)
+        self.run_bot()
+        self.assertEqual((len(self.world.rows), self.world.messages), (3, []))
+
+    def test_title_only(self):
+        self.warm()
+        self.world.settings["只推標題有關鍵字"] = "是"
+        self.world.google = [("內文才提到 - 乙報", "https://news.google.com/rss/articles/A?oc=5", 60, "乙報")]
+        self.world.feed = self.news(1)
+        self.run_bot()
+        self.assertEqual(len(self.world.rows), 2)
+        self.assertEqual("".join(self.world.messages).count("<b>%s第0則</b>" % KEYWORD), 1)
+        self.assertNotIn("內文才提到", "".join(self.world.messages))
+
+    def test_quiet_hours(self):
+        self.assertTrue(bot.is_quiet("23-7", bot.dt.datetime(2026, 1, 1, 2)))
+        self.assertFalse(bot.is_quiet("23-7", bot.dt.datetime(2026, 1, 1, 12)))
+        self.assertTrue(bot.is_quiet("1-5", bot.dt.datetime(2026, 1, 1, 3)))
+        self.assertFalse(bot.is_quiet("亂寫", bot.dt.datetime(2026, 1, 1, 3)))
 
     def test_crash_does_not_leak(self):
         with mock.patch.object(bot.Run, "pick", side_effect=ValueError(KEYWORD)):
@@ -324,7 +439,7 @@ class BotTest(unittest.TestCase):
 
     def test_limited_source_takes_turns(self):
         state = bot.State(self.state, "k")
-        job = bot.Run(self.config, None, None, state, {})
+        job = bot.Run(None, None, state, {})
         a, b = {"text": "a"}, {"text": "b"}
         task, first = job.my_turn("web", [a, b])
         self.assertTrue(first)
