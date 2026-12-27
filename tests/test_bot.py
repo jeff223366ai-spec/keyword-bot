@@ -34,7 +34,7 @@ class World:
         self.rows, self.messages, self.stamps = [], [], 0
         self.settings = {"PTT 看板": "Gossiping"}
         self.feeds = [{"name": "甲報", "url": "https://a.tw/rss", "on": True}]
-        self.updates, self.said = [], []
+        self.updates, self.said, self.markups, self.keyboards = [], [], [], []
         self.feed, self.google, self.ptt = [], [], []
         self.fail, self.decode_works = set(), True
         self.stale = False                               # Notion 還查不到剛寫入的資料
@@ -65,6 +65,18 @@ class World:
             return ('<div class="r-list-container">%s</div>' % blocks).encode(), url
         return rss(self.feed), url
 
+    def tap(self, data, chat=1):
+        self.updates.append({"update_id": len(self.said) + 100, "callback_query": {
+            "id": "q", "data": data, "message": {"chat": {"id": chat}, "date": 0, "text": "舊訊息"}}})
+        self.said.append(data)
+
+    def reply_to(self, asked, text):
+        self.say(text)
+        self.updates[-1]["message"]["reply_to_message"] = {"text": asked}
+
+    def buttons(self, n):
+        return {b["text"]: b["callback_data"] for row in self.markups[n]["inline_keyboard"] for b in row}
+
     def say(self, text, age=0, chat=1):
         self.updates.append({"update_id": len(self.said) + 100, "message": {
             "chat": {"id": chat}, "date": int(time.time() - age), "text": text}})
@@ -73,7 +85,7 @@ class World:
     def call(self, service, method, url, body, headers):
         if service == "Telegram":
             name = url.rsplit("/", 1)[1]
-            if name in ("getChat", "setMyCommands"):
+            if name in ("getChat", "setMyCommands", "answerCallbackQuery"):
                 return {"result": True}
             if name == "getUpdates":
                 if "offset" in body:                     # 確認收到，之後不再回傳
@@ -82,7 +94,11 @@ class World:
                 return {"result": list(self.updates)}
             if self.telegram_down:
                 raise bot.ApiError("Telegram", 502)
+            if "keyboard" in body.get("reply_markup", {}):  # 輸入框下方的按鈕，另外記
+                self.keyboards.append(body["reply_markup"])
+                return {"result": {}}
             self.messages.append(body["text"])
+            self.markups.append(body.get("reply_markup"))
             return {"result": {}}
         text = lambda kind, value: {"type": kind, kind: [{"plain_text": x["text"]["content"]} for x in value[kind]]}
         if method == "PATCH":
@@ -394,7 +410,7 @@ class BotTest(unittest.TestCase):
         self.world.say("/add 台中捷運|中捷")
         self.run_bot()
         self.assertEqual([t["text"] for t in self.world.tasks], [KEYWORD, "台中捷運|中捷"])
-        self.assertIn("已加入第 2 個", self.world.messages[0])
+        self.assertIn("已加入「<b>台中捷運|中捷</b>」", self.world.messages[0])
         self.assertIn("https://a.tw/9", self.world.messages[1])
         self.assertNotIn("台中捷運", self.log)
         self.world.messages.clear()
@@ -432,6 +448,66 @@ class BotTest(unittest.TestCase):
                                                "只推標題有關鍵字": "是", "不同媒體同標題全部保留": "是"})
         self.assertEqual([(f["url"], f["on"]) for f in self.world.feeds], [("https://a.tw/rss", False), ("https://b.tw", True)])
         self.assertIn("暫停中", self.world.messages[8])
+
+    def test_keyboard_is_set_once(self):
+        self.run_bot()
+        self.run_bot()
+        self.assertEqual(len(self.world.keyboards), 1)
+        self.assertIn("➕ 新增關鍵字", json.dumps(self.world.keyboards[0], ensure_ascii=False))
+
+    def test_buttons_for_keywords(self):
+        self.world.tasks.append({"text": "乙", "platforms": ["新聞"], "last": None})
+        self.world.say("📋 關鍵字清單")
+        self.run_bot()
+        keys = self.world.buttons(0)
+        self.assertEqual(sorted(keys), ["1 ⏸ 暫停", "1 🗑 刪除", "1 🧭 平台", "2 ⏸ 暫停", "2 🗑 刪除", "2 🧭 平台"])
+        self.world.messages.clear(), self.world.markups.clear()
+        for _ in range(2):                               # 連按兩次也只會暫停，不會變回去
+            self.world.tap(keys["2 ⏸ 暫停"])
+        self.world.tap(keys["1 🧭 平台"])
+        self.world.tap(keys["1 🗑 刪除"])
+        self.run_bot()
+        self.assertFalse(self.world.tasks[1]["on"])
+        self.assertTrue(self.world.tasks[0]["gone"])
+        platforms = self.world.buttons(2)
+        self.assertIn("✅ PTT", platforms)
+        self.assertIn("⬜ YouTube", platforms)
+        self.world.tap(platforms["⬜ YouTube"])
+        self.world.tap(platforms["✅ PTT"])
+        self.world.tasks[0]["gone"] = False
+        self.run_bot()
+        self.assertEqual(self.world.tasks[0]["platforms"], ["新聞", "YouTube", "Threads"])
+
+    def test_buttons_for_settings_and_prompts(self):
+        self.world.say("⚙️ 設定")
+        self.run_bot()
+        keys = self.world.buttons(0)
+        self.world.markups.clear()
+        for name in ("🔕 暫停推播", "🎯 只推標題符合：關", "📰 同標題全保留：關", "🌙 靜音時段：無", "💬 PTT 看板", "🗞 媒體來源"):
+            self.world.tap(keys[name])
+        self.run_bot()
+        self.assertEqual((self.world.settings["暫停推播"], self.world.settings["只推標題有關鍵字"],
+                          self.world.settings["不同媒體同標題全部保留"]), ("是", "是", "是"))
+        prompts = [m for m in self.world.markups if m and "force_reply" in m]
+        self.assertEqual(len(prompts), 1)
+        boards = self.world.buttons(-2)
+        feeds = self.world.buttons(-1)
+        self.assertEqual(set(boards), {"🗑 Gossiping", "➕ 新增看板"})
+        self.world.tap(feeds["✅ 甲報"])
+        self.world.tap(boards["➕ 新增看板"])
+        self.world.reply_to("✏️ 請輸入靜音時段", "23-7")
+        self.world.say("➕ 新增關鍵字")
+        self.world.reply_to("✏️ 請輸入要新增的關鍵字", "台中捷運")
+        self.run_bot()
+        self.assertFalse(self.world.feeds[0]["on"])
+        self.assertEqual(self.world.settings["靜音時段"], "23-7")
+        self.assertEqual(self.world.tasks[-1]["text"], "台中捷運")
+        self.assertNotIn("台中捷運", self.log)
+
+    def test_strangers_cannot_tap(self):
+        self.world.tap("t:del:t0", chat=999)
+        self.run_bot()
+        self.assertFalse(self.world.tasks[0].get("gone"))
 
     def test_mute_saves_without_pushing(self):
         self.warm()

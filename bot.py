@@ -99,9 +99,11 @@ class Telegram:
                     raise
                 time.sleep(min(e.retry_after + 1, 60))
 
-    def send(self, text, preview=False):
+    def send(self, text, preview=False, markup=None):
         params = {"chat_id": self.chat, "text": text, "parse_mode": "HTML", "disable_notification": self.quiet,
                   "link_preview_options": {"is_disabled": not preview}}
+        if markup:
+            params["reply_markup"] = markup
         try:
             self.call("sendMessage", **params)
         except ApiError as e:

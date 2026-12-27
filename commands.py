@@ -16,42 +16,43 @@ log = logging.getLogger("yuqing-bot")
 MAX_AGE = 30 * 60            # 超過 30 分鐘的舊訊息不處理，避免以前隨手傳的字被當成關鍵字
 BOT_PLATFORMS = ["新聞", "PTT", "YouTube", "論壇"]
 ALL_PLATFORMS = BOT_PLATFORMS + ["Threads", "Instagram", "Facebook"]
-MENU = [("add", "新增關鍵字"), ("list", "關鍵字清單"), ("settings", "目前設定與運作狀況"), ("mute", "暫停所有推播"), ("unmute", "恢復推播"),
-        ("quiet", "靜音時段"), ("title", "只推標題有關鍵字的"), ("same", "不同媒體同標題全部保留"),
-        ("boards", "PTT 看板"), ("feeds", "媒體來源"), ("help", "使用說明")]
+MENU = [("add", "新增關鍵字"), ("list", "關鍵字清單"), ("settings", "設定與運作狀況"), ("help", "使用說明")]
 
-HELP = """<b>新增關鍵字</b>
-<code>/add 台中 捷運</code>　兩個都要出現
-<code>/add 台中捷運|中捷</code>　任一個出現
-<code>/add 台中捷運 -徵才</code>　排除「徵才」
+# 輸入框下方的固定按鈕，按下去等於傳出這段文字
+KEYS = {"➕ 新增關鍵字": "/add", "📋 關鍵字清單": "/list", "⚙️ 設定": "/settings", "❓ 說明": "/help"}
+KEYBOARD = {"keyboard": [[{"text": "➕ 新增關鍵字"}, {"text": "📋 關鍵字清單"}], [{"text": "⚙️ 設定"}, {"text": "❓ 說明"}]],
+            "is_persistent": True, "resize_keyboard": True}
+KEYBOARD_VERSION = 1
 
-<b>關鍵字</b>
-/list　清單與編號
-/pause 2、/resume 2　暫停、恢復第 2 個
-/del 2　刪除第 2 個
-/platform 2 新聞 PTT　第 2 個只查這些平台（可選：新聞 PTT YouTube 論壇）
+# 機器人請你輸入文字時用的開頭。回覆這則訊息的內容，就會照開頭交給對應的指令
+ASK = {"✏️ 請輸入要新增的關鍵字": "add", "✏️ 請輸入靜音時段": "quiet",
+       "✏️ 請輸入 PTT 看板的英文名稱": "boards add", "✏️ 請輸入媒體網站的網址": "feeds add"}
 
-<b>推播</b>
-/mute、/unmute　暫停、恢復所有推播（仍會存進 Notion）
-/quiet 23-7　這段時間推播不響鈴（/quiet off 取消）
-/title on　標題沒有關鍵字的只存 Notion、不推播（off 恢復）
-/same on　不同媒體的同標題全部保留（off 只留第一家）
+HELP = """<b>按鈕怎麼用</b>
+輸入框下方的按鈕可以新增關鍵字、看清單和設定。清單和設定訊息裡的按鈕點一下就會生效。
 
-<b>來源</b>
-/boards　PTT 看板（/boards add Stock、/boards del Stock）
-/feeds　媒體來源（/feeds add 網址、/feeds off 3、/feeds on 3）
+按下後會在<b>下一輪執行時</b>處理，最多約 5 分鐘才會回覆。可以一次連按好幾個，會依序處理。
 
-/settings　目前設定與運作狀況
+<b>關鍵字寫法</b>
+<code>台中 捷運</code>　兩個都要出現
+<code>台中捷運|中捷</code>　任一個出現
+<code>台中捷運 -徵才</code>　排除「徵才」
 
-指令在下一輪執行時處理，最多約 5 分鐘。
+<b>也可以打指令</b>
+/add 關鍵字、/list、/settings
+/pause 2、/resume 2、/del 2、/platform 2 新聞 PTT
+/mute、/unmute、/quiet 23-7、/title on、/same on
+/boards add Stock、/feeds add 網址
+
 也可以直接在 Notion「輿情工作流」裡改，或請 Duet 改。"""
 
 
 def handle(run):
-    """處理還沒讀過的 Telegram 訊息。有改到設定就回傳 True。"""
+    """處理還沒讀過的 Telegram 訊息和按鈕。有改到設定就回傳 True。"""
     tg = run.tg
+    setup(run)
     try:
-        updates = tg.call("getUpdates", timeout=0, allowed_updates=["message"])
+        updates = tg.call("getUpdates", timeout=0, allowed_updates=["message", "callback_query"])
     except Exception as e:                               # 讀不到指令不影響蒐集
         log.warning("讀取 Telegram 指令失敗：%s", type(e).__name__)
         return False
@@ -59,69 +60,144 @@ def handle(run):
         return False
     # 先確認收到，就算處理到一半出錯，同一個指令也不會每輪重跑
     tg.call("getUpdates", offset=updates[-1]["update_id"] + 1, timeout=0, limit=1)
-    if run.state.data.get("menu") != 2:
-        try:
-            tg.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in MENU])
-            run.state.data["menu"] = 2
-        except Exception:
-            pass
     changed, count = False, 0
     for update in updates:
-        message = update.get("message") or {}
-        text = (message.get("text") or "").strip()
-        if str((message.get("chat") or {}).get("id")) != str(tg.chat) or not text:
+        tap = update.get("callback_query")
+        message = (tap or {}).get("message") or update.get("message") or {}
+        if str((message.get("chat") or {}).get("id")) != str(tg.chat):
             continue
-        if time.time() - message.get("date", 0) > MAX_AGE:
+        if tap:
+            try:
+                tg.call("answerCallbackQuery", callback_query_id=tap["id"])
+            except Exception:                            # 太久以前按的會答不了，不影響
+                pass
+            text = tap.get("data") or ""
+        else:
+            text = (message.get("text") or "").strip()
+            if time.time() - message.get("date", 0) > MAX_AGE:
+                continue
+        if not text:
             continue
         count += 1
         try:
-            changed = Command(run).do(text) or changed
+            command = Command(run)
+            changed = (command.tap(text) if tap else command.do(text, message.get("reply_to_message"))) or changed
         except Exception as e:
             log.warning("一個指令執行失敗：%s", type(e).__name__)
             tg.send("⚠️ 這個指令執行失敗，請稍後再試，或直接到 Notion 修改。")
-    log.info("處理 Telegram 指令：%d 則", count)
+    log.info("處理 Telegram 指令與按鈕：%d 則", count)
     return changed
+
+
+def setup(run):
+    """第一次執行時，設定左下角選單和輸入框下方的按鈕。"""
+    data = run.state.data
+    try:
+        if data.get("menu") != 3:
+            run.tg.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in MENU])
+            data["menu"] = 3
+        if data.get("keyboard") != KEYBOARD_VERSION:
+            run.tg.send("⌨️ 輸入框下方加上了按鈕：新增關鍵字、關鍵字清單、設定、說明。"
+                        "如果沒看到，點輸入框右邊的方塊圖示。", markup=KEYBOARD)
+            data["keyboard"] = KEYBOARD_VERSION
+    except Exception:
+        pass
+
+
+def buttons(items, per_row=2):
+    """[(文字, 按下後的代號)] 排成每列 per_row 個的按鈕。"""
+    rows = [[{"text": t, "callback_data": d} for t, d in items[i:i + per_row]] for i in range(0, len(items), per_row)]
+    return {"inline_keyboard": rows}
 
 
 class Command:
     def __init__(self, run):
         self.run, self.tg, self.notion = run, run.tg, run.notion
 
-    def reply(self, text):
-        self.tg.send(text)
+    def reply(self, text, markup=None):
+        self.tg.send(text, markup=markup)
 
-    def do(self, text):
+    def ask(self, prompt, example):
+        """請使用者回覆一段文字。"""
+        self.reply("%s\n%s" % (prompt, example), markup={"force_reply": True, "input_field_placeholder": example[:60]})
+        return False
+
+    def do(self, text, replied=None):
+        asked = ((replied or {}).get("text") or "").split("\n")[0]
+        if asked in ASK and not text.startswith("/"):    # 回覆機器人的提問
+            text = "/%s %s" % (ASK[asked], text)
+        text = KEYS.get(text, text)
         if not text.startswith("/"):                    # 隨手打的字不直接加，避免誤加
             words = re.sub(r"\s+", " ", text)[:100]
-            self.reply("要新增這個關鍵字，請傳：\n<code>/add %s</code>\n（點一下就能複製）\n其他指令請看 /help。"
+            self.reply("要新增這個關鍵字，請按下方的「➕ 新增關鍵字」，或傳：\n<code>/add %s</code>（點一下就能複製）"
                        % html.escape(words))
             return False
         head, _, args = text.partition(" ")
         name = head[1:].split("@")[0].lower()
         function = getattr(self, "do_" + name, None)
         if not function:
-            self.reply("沒有這個指令，輸入 /help 看說明。")
+            self.reply("沒有這個指令，按「❓ 說明」看怎麼用。")
             return False
         return function(args.strip())
 
+    def tap(self, data):
+        """按鈕。代號都是「要變成什麼狀態」，連按兩次也不會變回去。"""
+        kind, _, rest = data.partition(":")
+        if kind == "go":                                 # 開啟另一個畫面或提問
+            return self.do("/" + rest)
+        if kind == "t":                                  # 關鍵字：t:pause:頁面、t:resume:頁面、t:del:頁面
+            action, _, page = rest.partition(":")
+            task = self.task(page)
+            if not task:
+                return False
+            if action == "del":
+                return self.delete(task)
+            if action == "plat":
+                return self.platform_menu(task)
+            return self.set_on(task, action == "resume")
+        if kind == "p":                                  # 平台：p:add:PTT:頁面、p:del:PTT:頁面
+            action, platform, page = (rest.split(":", 2) + ["", ""])[:3]
+            task = self.task(page)
+            if not task or platform not in ALL_PLATFORMS:
+                return False
+            chosen = set(task["platforms"]) | {platform} if action == "add" else set(task["platforms"]) - {platform}
+            return self.set_platforms(task, [p for p in ALL_PLATFORMS if p in chosen])
+        if kind == "s":                                  # 設定：s:mute、s:unmute、s:title:on ...
+            action, _, value = rest.partition(":")
+            return self.do("/%s %s" % (action, value))
+        if kind == "b":                                  # PTT 看板：b:del:看板
+            return self.do("/boards " + rest.replace(":", " ", 1))
+        if kind == "f":                                  # 媒體：f:on:頁面、f:off:頁面
+            action, _, page = rest.partition(":")
+            feed = next((f for f in self.run.feeds if f["page"] == page), None)
+            if not feed:
+                self.reply("找不到這個媒體，可能已經在 Notion 刪除了。")
+                return False
+            return self.set_feed(feed, action == "on")
+        return False
+
     # ---- 關鍵字
+    def task(self, page):
+        task = next((t for t in self.notion.tasks(everything=True) if t["page"] == page), None)
+        if not task:
+            self.reply("找不到這個關鍵字，可能已經刪除了。按「📋 關鍵字清單」看最新的。")
+        return task
+
     def do_add(self, text):
         text = re.sub(r"\s+", " ", text).strip()
         if not text:
-            self.reply("請在 /add 後面加上關鍵字，例如 /add 台中捷運|中捷")
-            return False
+            return self.ask("✏️ 請輸入要新增的關鍵字", "例如：台中捷運|中捷 -徵才")
         if len(text) > 100 or not Rule(text).groups:
-            self.reply("關鍵字太長，或只有排除的詞。輸入 /help 看寫法。")
+            self.reply("關鍵字太長，或只有排除的詞。按「❓ 說明」看寫法。")
             return False
         tasks = self.notion.tasks(everything=True)
         for n, t in enumerate(tasks, 1):
             if norm(t["text"]) == norm(text):
-                hint = "" if t["on"] else "目前是暫停的，傳 /resume %d 恢復。" % n
+                hint = "" if t["on"] else "目前是暫停的，可以在清單裡按「▶️ 恢復」。"
                 self.reply("「%s」已經是第 %d 個關鍵字了。%s" % (html.escape(text), n, hint))
                 return False
         self.notion.add_task(text, BOT_PLATFORMS)
-        self.reply("✅ 已加入第 %d 個關鍵字「<b>%s</b>」，查新聞、PTT、YouTube、論壇。這一輪就會開始找。\n"
-                   "要刪除就傳 /del %d。" % (len(tasks) + 1, html.escape(text), len(tasks) + 1))
+        self.reply("✅ 已加入「<b>%s</b>」，查新聞、PTT、YouTube、論壇。這一輪就會開始找。" % html.escape(text))
         return True
 
     def pick(self, args):
@@ -129,7 +205,7 @@ class Command:
         tasks = self.notion.tasks(everything=True)
         number = re.match(r"\d+", args or "")
         if not number or not 1 <= int(number.group()) <= len(tasks):
-            self.reply("請在指令後面加上 /list 裡的編號，例如 /del 2。")
+            self.reply("請在指令後面加上清單裡的編號，例如 /del 2。")
             return None, None
         n = int(number.group())
         return n, tasks[n - 1]
@@ -137,35 +213,55 @@ class Command:
     def do_list(self, args):
         tasks = self.notion.tasks(everything=True)
         if not tasks:
-            self.reply("還沒有關鍵字，直接傳文字就能新增。")
+            self.reply("還沒有關鍵字，按下方的「➕ 新增關鍵字」開始。")
             return False
-        lines = ["<b>關鍵字（%d 個）</b>" % len(tasks)]
-        for n, t in enumerate(tasks, 1):
-            platforms = "、".join(p for p in ALL_PLATFORMS if p in t["platforms"]) or "未選平台"
-            lines.append("%d. %s<b>%s</b>\n　%s" % (n, "" if t["on"] else "⏸ ", html.escape(t["text"]), platforms))
-        lines.append("\n/pause 編號、/resume 編號、/del 編號、/platform 編號 平台")
-        self.send_long(lines)
+        for start in range(0, len(tasks), 10):           # 一則訊息放 10 個，按鈕才不會太擠
+            lines, keys = [], []
+            if start == 0:
+                lines.append("<b>關鍵字（%d 個）</b>" % len(tasks))
+            for n, t in enumerate(tasks[start:start + 10], start + 1):
+                platforms = "、".join(p for p in ALL_PLATFORMS if p in t["platforms"]) or "未選平台"
+                lines.append("%d. %s<b>%s</b>\n　%s" % (n, "" if t["on"] else "⏸ ", html.escape(t["text"]), platforms))
+                keys += [("%d ▶️ 恢復" % n if not t["on"] else "%d ⏸ 暫停" % n,
+                          "t:%s:%s" % ("resume" if not t["on"] else "pause", t["page"])),
+                         ("%d 🧭 平台" % n, "t:plat:" + t["page"]), ("%d 🗑 刪除" % n, "t:del:" + t["page"])]
+            self.reply("\n".join(lines), buttons(keys, 3))
         return False
+
+    def delete(self, task):
+        self.notion.trash(task["page"])
+        self.reply("🗑 已刪除「%s」，在 Notion 垃圾桶可以還原。" % html.escape(task["text"]))
+        return True
 
     def do_del(self, args):
         n, task = self.pick(args)
-        if task:
-            self.notion.trash(task["page"])
-            self.reply("🗑 已刪除「%s」，在 Notion 垃圾桶可以還原。其他關鍵字的編號會往前移。" % html.escape(task["text"]))
-        return bool(task)
+        return self.delete(task) if task else False
 
-    def set_on(self, args, on):
-        n, task = self.pick(args)
-        if task:
-            self.notion.update(task["page"], {"狀態": {"select": {"name": "啟用" if on else "暫停"}}})
-            self.reply("%s「%s」" % ("▶️ 已恢復" if on else "⏸ 已暫停", html.escape(task["text"])))
-        return bool(task)
+    def set_on(self, task, on):
+        self.notion.update(task["page"], {"狀態": {"select": {"name": "啟用" if on else "暫停"}}})
+        self.reply("%s「%s」" % ("▶️ 已恢復" if on else "⏸ 已暫停", html.escape(task["text"])))
+        return True
 
     def do_pause(self, args):
-        return self.set_on(args, False)
+        n, task = self.pick(args)
+        return self.set_on(task, False) if task else False
 
     def do_resume(self, args):
-        return self.set_on(args, True)
+        n, task = self.pick(args)
+        return self.set_on(task, True) if task else False
+
+    def platform_menu(self, task):
+        keys = [("%s %s" % ("✅" if p in task["platforms"] else "⬜", p),
+                 "p:%s:%s:%s" % ("del" if p in task["platforms"] else "add", p, task["page"])) for p in ALL_PLATFORMS]
+        self.reply("「<b>%s</b>」要查哪些平台？點一下切換，可以連按好幾個。\n"
+                   "機器人負責新聞、PTT、YouTube、論壇；Threads、Instagram、Facebook 是給 Muse 的。"
+                   % html.escape(task["text"]), buttons(keys, 2))
+        return False
+
+    def set_platforms(self, task, chosen):
+        self.notion.update(task["page"], {"平台": {"multi_select": [{"name": p} for p in chosen]}})
+        self.reply("✅「%s」現在查：%s" % (html.escape(task["text"]), "、".join(chosen) or "沒有平台"))
+        return True
 
     def do_platform(self, args):
         n, task = self.pick(args)
@@ -175,12 +271,12 @@ class Command:
         names.update({"yt": "YouTube", "ig": "Instagram", "fb": "Facebook", "news": "新聞"})
         wanted = re.split(r"[\s,，、]+", re.sub(r"^\d+", "", args).strip())
         chosen = [names.get(w.lower()) for w in wanted if w]
-        if not chosen or None in chosen:
+        if not chosen:
+            return self.platform_menu(task)
+        if None in chosen:
             self.reply("平台請從這些選：%s。例如 /platform %d 新聞 PTT" % ("、".join(ALL_PLATFORMS), n))
             return False
-        self.notion.update(task["page"], {"平台": {"multi_select": [{"name": p} for p in dict.fromkeys(chosen)]}})
-        self.reply("✅「%s」改查：%s" % (html.escape(task["text"]), "、".join(dict.fromkeys(chosen))))
-        return True
+        return self.set_platforms(task, list(dict.fromkeys(chosen)))
 
     # ---- 推播設定
     def setting(self, name, value, message):
@@ -210,6 +306,8 @@ class Command:
         return self.setting("暫停推播", "否", "🔔 已恢復推播。暫停期間的內容已存在 Notion，不會補推。")
 
     def do_quiet(self, args):
+        if not args:
+            return self.ask("✏️ 請輸入靜音時段", "例如 23-7，代表晚上 11 點到早上 7 點不響鈴。輸入 off 取消。")
         if args.lower() in ("off", "關", "取消"):
             return self.setting("靜音時段", "", "🔔 已取消靜音時段。")
         match = re.fullmatch(r"(\d{1,2})\s*[-~～－]\s*(\d{1,2})", args)
@@ -233,6 +331,8 @@ class Command:
         current = [b for b in re.split(r"[\s,，、]+", self.run.settings["PTT 看板"]) if b]
         action, _, board = args.partition(" ")
         board = board.strip()
+        if action == "add" and not board:
+            return self.ask("✏️ 請輸入 PTT 看板的英文名稱", "例如 Stock，大小寫要和 PTT 一樣。")
         if action in ("add", "del") and re.fullmatch(r"[A-Za-z0-9_-]{2,20}", board):
             lower = [b.lower() for b in current]
             if action == "del":
@@ -251,13 +351,16 @@ class Command:
                     return False
                 current.append(board)
             return self.setting("PTT 看板", ", ".join(current), "✅ PTT 看板：%s" % ", ".join(current))
-        self.reply("<b>PTT 看板</b>\n%s\n\n新增：/boards add Stock\n移除：/boards del Stock" % (", ".join(current) or "沒有"))
+        keys = [("🗑 " + b, "b:del:" + b) for b in current] + [("➕ 新增看板", "go:boards add")]
+        self.reply("<b>PTT 看板</b>\n%s\n\n點看板名稱就會移除。" % (", ".join(current) or "沒有"), buttons(keys, 2))
         return False
 
     def do_feeds(self, args):
         feeds = self.run.feeds
         action, _, rest = args.partition(" ")
         rest = rest.strip()
+        if action == "add" and not rest:
+            return self.ask("✏️ 請輸入媒體網站的網址", "例如 https://www.example.com.tw，首頁就可以。")
         if action == "add" and rest:
             try:
                 name, url, count = sources.find_feed(rest)
@@ -273,17 +376,18 @@ class Command:
             self.reply("✅ 已加入「%s」，目前有 %d 則。" % (html.escape(name), count))
             return True
         if action in ("on", "off") and re.fullmatch(r"\d+", rest) and 1 <= int(rest) <= len(feeds):
-            feed = feeds[int(rest) - 1]
-            self.notion.update(feed["page"], {"狀態": {"select": {"name": "啟用" if action == "on" else "停用"}}})
-            feed["on"] = action == "on"
-            self.reply("%s「%s」" % ("▶️ 已恢復" if action == "on" else "⏸ 已停用", html.escape(feed["name"])))
-            return True
-        lines = ["<b>媒體來源（%d 個）</b>" % len(feeds)]
-        lines += ["%d. %s%s" % (n, "" if f["on"] else "⏸ ", html.escape(f["name"])) for n, f in enumerate(feeds, 1)]
-        lines.append("\n新增：/feeds add 網站網址\n停用：/feeds off 編號　恢復：/feeds on 編號\n"
-                     "Google 和 Bing 新聞不在清單裡，一律會查。")
-        self.send_long(lines)
+            return self.set_feed(feeds[int(rest) - 1], action == "on")
+        keys = [("%s %s" % ("✅" if f["on"] else "⏸", f["name"][:20]), "f:%s:%s" % ("off" if f["on"] else "on", f["page"]))
+                for f in feeds] + [("➕ 新增媒體", "go:feeds add")]
+        self.reply("<b>媒體來源（%d 個，啟用 %d 個）</b>\n✅ 是正在抓的，點一下停用；⏸ 是停用的，點一下恢復。\n"
+                   "Google 和 Bing 新聞不在清單裡，一律會查。" % (len(feeds), sum(f["on"] for f in feeds)), buttons(keys, 2))
         return False
+
+    def set_feed(self, feed, on):
+        self.notion.update(feed["page"], {"狀態": {"select": {"name": "啟用" if on else "停用"}}})
+        feed["on"] = on
+        self.reply("%s「%s」" % ("▶️ 已恢復" if on else "⏸ 已停用", html.escape(feed["name"])))
+        return True
 
     # ---- 其他
     def do_settings(self, args):
@@ -303,7 +407,13 @@ class Command:
                  "連續失敗的來源：%s" % (html.escape("、".join(fails)) or "無"),
                  "YouTube：%s" % ("已設定金鑰" if run.keys.get("youtube") else "沒有金鑰，未啟用"),
                  "論壇：%s" % ("已設定金鑰" if run.keys.get("web") else "沒有金鑰，未啟用")]
-        self.reply("\n".join(lines))
+        mute, title, same = (self.run_yes(n) for n in ("暫停推播", "只推標題有關鍵字", "不同媒體同標題全部保留"))
+        keys = [("🔔 恢復推播" if mute else "🔕 暫停推播", "s:unmute" if mute else "s:mute"),
+                ("🌙 靜音時段：%s" % (s["靜音時段"] or "無"), "go:quiet"),
+                ("🎯 只推標題符合：%s" % ("開" if title else "關"), "s:title:%s" % ("off" if title else "on")),
+                ("📰 同標題全保留：%s" % ("開" if same else "關"), "s:same:%s" % ("off" if same else "on")),
+                ("💬 PTT 看板", "go:boards"), ("🗞 媒體來源", "go:feeds")]
+        self.reply("\n".join(lines) + "\n\n點按鈕切換，下一輪生效。", buttons(keys, 2))
         return False
 
     do_status = do_settings
@@ -313,11 +423,3 @@ class Command:
         return False
 
     do_start = do_help
-
-    def send_long(self, lines):
-        while lines:
-            size = len(lines)
-            while size > 1 and len("\n".join(lines[:size])) > 3800:
-                size -= 1
-            self.reply("\n".join(lines[:size]))
-            lines = lines[size:]
