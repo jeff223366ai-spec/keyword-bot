@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import bot
+import commands
 import sources
 
 KEYWORD = "立委補選"
@@ -35,6 +36,7 @@ class World:
         self.settings = {"PTT 看板": "Gossiping"}
         self.feeds = [{"name": "甲報", "url": "https://a.tw/rss", "on": True}]
         self.updates, self.said, self.markups, self.keyboards = [], [], [], []
+        self.later, self.waited, self.polls = [], 0, 0  # 機器人等待時才陸續送來的操作；假時鐘往前走的秒數
         self.feed, self.google, self.ptt = [], [], []
         self.fail, self.decode_works = set(), True
         self.stale = False                               # Notion 還查不到剛寫入的資料
@@ -91,6 +93,12 @@ class World:
                 if "offset" in body:                     # 確認收到，之後不再回傳
                     self.updates = [u for u in self.updates if u.get("update_id", 0) >= body["offset"]]
                     return {"result": []}
+                if body.get("timeout"):                  # 長時間等待：有人操作就馬上回，沒有就讓時間過去
+                    self.polls += 1
+                    if not self.updates and self.later:
+                        self.later.pop(0)()
+                    if not self.updates:
+                        self.waited += body["timeout"]
                 return {"result": list(self.updates)}
             if self.telegram_down:
                 raise bot.ApiError("Telegram", 502)
@@ -182,7 +190,8 @@ class BotTest(unittest.TestCase):
         for patch in (mock.patch.object(sources, "fetch", self.world.fetch), mock.patch.object(bot, "call", self.world.call),
                       mock.patch.object(bot, "STATE_FILE", self.state), mock.patch.object(bot.Notion, "GAP", 0),
                       mock.patch.object(bot, "load_config", lambda: self.config), mock.patch.dict(os.environ, env),
-                      mock.patch.object(sys, "argv", ["bot.py", "run"])):
+                      mock.patch.object(sys, "argv", ["bot.py", "run"]),
+                      mock.patch.object(commands, "now", lambda: time.time() + self.world.waited)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -513,6 +522,38 @@ class BotTest(unittest.TestCase):
         self.assertEqual(self.world.settings["靜音時段"], "23-7")
         self.assertEqual(self.world.tasks[-1]["text"], "台中捷運")
         self.assertNotIn("台中捷運", self.log)
+
+    def test_answers_next_steps_right_away(self):
+        self.world.say("➕ 新增關鍵字")
+        self.world.later = [lambda: self.world.reply_to("✏️ 請輸入要新增的關鍵字", "台中捷運"),
+                            lambda: self.world.say("📋 關鍵字清單")]
+        self.run_bot()
+        self.assertEqual(self.world.tasks[-1]["text"], "台中捷運")
+        self.assertIn("✏️ 請輸入要新增的關鍵字", self.world.messages[0])
+        added, listing = self.world.messages[-2:]        # 蒐集完之後才送來的兩個操作，都馬上回應
+        self.assertIn("已加入", added)
+        self.assertIn("下一輪", added)
+        self.assertIn("2. <b>台中捷運</b>", listing)
+        self.assertTrue(150 <= self.world.waited <= 240, self.world.waited)  # 最後一次操作後再聽約 3 分鐘
+        self.assertIn("等待後續操作", self.log)
+        self.assertNotIn("台中捷運", self.log)
+        polls = self.world.polls
+        self.run_bot()                                   # 沒人操作就不等
+        self.assertEqual(self.world.polls, polls)
+
+    def test_does_not_wait_without_commands(self):
+        self.run_bot()
+        self.assertEqual(self.world.polls, 0)
+
+    def test_waits_at_most_a_few_minutes(self):
+        def busy():                                      # 每 20 秒按一次
+            self.world.waited += 20
+            self.world.say("/list")
+        self.world.say("/list")
+        self.world.later = [busy] * 100
+        self.run_bot()
+        self.assertLessEqual(self.world.waited, commands.LINGER_MAX)
+        self.assertTrue(self.world.later)                # 還在操作也會先結束，交給下一輪接著聽
 
     def test_strangers_cannot_tap(self):
         self.world.tap("t:del:t0", chat=999)

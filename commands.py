@@ -1,4 +1,5 @@
-"""Telegram 指令。每一輪開始時處理一次，所以回覆最多要等到下一輪（約 5 分鐘）。
+"""Telegram 指令。每一輪開始時處理一次，所以第一次回覆最多要等到下一輪（約 5 分鐘）。
+有人正在操作時，這一輪蒐集完會再聽幾分鐘，接下來的步驟（例如輸入關鍵字）就能馬上回應。
 
 設定都存在 Notion，所以在 Telegram 改、在 Notion 改、請 Duet 改，效果都一樣。
 只接受 TELEGRAM_CHAT_ID 這個對話傳來的指令，其他人傳的一律不理。
@@ -14,6 +15,10 @@ from sources import Rule, SourceError, norm
 log = logging.getLogger("yuqing-bot")
 
 MAX_AGE = 30 * 60            # 超過 30 分鐘的舊訊息不處理，避免以前隨手傳的字被當成關鍵字
+LINGER = 3 * 60             # 最後一次操作後再聽 3 分鐘，下一步就能馬上回應
+LINGER_MAX = 4 * 60         # 每輪最多多聽 4 分鐘，不耽誤下一輪蒐集；還在操作的話下一輪會接著聽
+POLL = 25                   # 每次向 Telegram 等新訊息的秒數
+ALLOWED = ["message", "callback_query"]
 BOT_PLATFORMS = ["新聞", "PTT", "YouTube", "論壇"]
 ALL_PLATFORMS = BOT_PLATFORMS + ["Threads", "Instagram", "Facebook"]
 MENU = [("add", "新增關鍵字"), ("list", "關鍵字清單"), ("settings", "設定與運作狀況"), ("help", "使用說明")]
@@ -21,8 +26,8 @@ MENU = [("add", "新增關鍵字"), ("list", "關鍵字清單"), ("settings", "�
 # 輸入框下方的固定按鈕，按下去等於傳出這段文字
 KEYS = {"➕ 新增關鍵字": "/add", "📋 關鍵字清單": "/list", "⚙️ 設定": "/settings", "❓ 說明": "/help"}
 KEYBOARD = {"keyboard": [[{"text": "➕ 新增關鍵字"}, {"text": "📋 關鍵字清單"}], [{"text": "⚙️ 設定"}, {"text": "❓ 說明"}]],
-            "is_persistent": True, "resize_keyboard": True}
-KEYBOARD_VERSION = 1
+            "is_persistent": True, "resize_keyboard": True, "input_field_placeholder": "按下按鈕後約 5 分鐘內回覆"}
+KEYBOARD_VERSION = 2
 
 # 機器人請你輸入文字時用的開頭。回覆這則訊息的內容，就會照開頭交給對應的指令
 ASK = {"✏️ 請輸入要新增的關鍵字": "add", "✏️ 請輸入靜音時段": "quiet",
@@ -31,7 +36,7 @@ ASK = {"✏️ 請輸入要新增的關鍵字": "add", "✏️ 請輸入靜音�
 HELP = """<b>按鈕怎麼用</b>
 輸入框下方的按鈕可以新增關鍵字、看清單和設定。清單和設定訊息裡的按鈕點一下就會生效。
 
-按下後會在<b>下一輪執行時</b>處理，最多約 5 分鐘才會回覆。可以一次連按好幾個，會依序處理。
+按下後會在<b>下一輪執行時</b>處理，第一次回覆最多約 5 分鐘。回覆之後的 3 分鐘內，接下來的步驟（例如輸入關鍵字、再按其他按鈕）都會馬上回應。可以一次連按好幾個，會依序處理。
 
 <b>關鍵字寫法</b>
 <code>台中 捷運</code>　兩個都要出現
@@ -47,17 +52,51 @@ HELP = """<b>按鈕怎麼用</b>
 也可以直接在 Notion「輿情工作流」裡改，或請 Duet 改。"""
 
 
+def now():
+    return time.time()
+
+
 def handle(run):
     """處理還沒讀過的 Telegram 訊息和按鈕。有改到設定就回傳 True。"""
-    tg = run.tg
     setup(run)
     try:
-        updates = tg.call("getUpdates", timeout=0, allowed_updates=["message", "callback_query"])
+        updates = run.tg.call("getUpdates", timeout=0, allowed_updates=ALLOWED)
     except Exception as e:                               # 讀不到指令不影響蒐集
         log.warning("讀取 Telegram 指令失敗：%s", type(e).__name__)
         return False
     if not updates:
         return False
+    changed, count = process(run, updates)
+    log.info("處理 Telegram 指令與按鈕：%d 則", count)
+    return changed
+
+
+def linger(run):
+    """有人正在操作時，蒐集完先別結束，繼續聽 Telegram，下一步就能馬上回應。"""
+    data, start = run.state.data, now()
+    if start - data.get("talk", 0) >= LINGER:
+        return
+    count, run.lingering = 0, True
+    while True:
+        left = min(data.get("talk", 0) + LINGER, start + LINGER_MAX) - now()
+        if left < 1:
+            break
+        try:
+            updates = run.tg.call("getUpdates", timeout=int(min(POLL, left)), allowed_updates=ALLOWED)
+        except Exception as e:
+            log.warning("等待 Telegram 操作時失敗：%s", type(e).__name__)
+            break
+        if updates:
+            try:
+                count += process(run, updates)[1]
+            except Exception as e:                       # 出錯就結束等待，不影響這一輪已完成的蒐集
+                log.warning("處理 Telegram 操作時失敗：%s", type(e).__name__)
+                break
+    log.info("等待後續操作 %d 秒，處理 %d 則", int(now() - start), count)
+
+
+def process(run, updates):
+    tg = run.tg
     # 先確認收到，就算處理到一半出錯，同一個指令也不會每輪重跑
     tg.call("getUpdates", offset=updates[-1]["update_id"] + 1, timeout=0, limit=1)
     changed, count = False, 0
@@ -85,8 +124,9 @@ def handle(run):
         except Exception as e:
             log.warning("一個指令執行失敗：%s", type(e).__name__)
             tg.send("⚠️ 這個指令執行失敗，請稍後再試，或直接到 Notion 修改。")
-    log.info("處理 Telegram 指令與按鈕：%d 則", count)
-    return changed
+    if count:
+        run.state.data["talk"] = int(now())
+    return changed, count
 
 
 def setup(run):
@@ -97,8 +137,8 @@ def setup(run):
             run.tg.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in MENU])
             data["menu"] = 3
         if data.get("keyboard") != KEYBOARD_VERSION:
-            run.tg.send("⌨️ 輸入框下方加上了按鈕：新增關鍵字、關鍵字清單、設定、說明。"
-                        "如果沒看到，點輸入框右邊的方塊圖示。", markup=KEYBOARD)
+            run.tg.send("⌨️ 輸入框下方有按鈕：新增關鍵字、關鍵字清單、設定、說明。如果沒看到，點輸入框右邊的方塊圖示。\n\n"
+                        "按下後第一次回覆最多約 5 分鐘；回覆之後的 3 分鐘內，接下來的步驟都會馬上回應。", markup=KEYBOARD)
             data["keyboard"] = KEYBOARD_VERSION
     except Exception:
         pass
@@ -197,7 +237,8 @@ class Command:
                 self.reply("「%s」已經是第 %d 個關鍵字了。%s" % (html.escape(text), n, hint))
                 return False
         self.notion.add_task(text, BOT_PLATFORMS)
-        self.reply("✅ 已加入「<b>%s</b>」，查新聞、PTT、YouTube、論壇。這一輪就會開始找。" % html.escape(text))
+        when = "下一輪（約 5 分鐘內）會開始找" if getattr(self.run, "lingering", False) else "這一輪就會開始找"
+        self.reply("✅ 已加入「<b>%s</b>」，查新聞、PTT、YouTube、論壇。%s。" % (html.escape(text), when))
         return True
 
     def pick(self, args):

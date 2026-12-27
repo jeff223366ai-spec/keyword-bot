@@ -726,6 +726,7 @@ def run():
     job = Run(telegram, notion, state, keys)
     try:
         job.go()
+        commands.linger(job)                             # 有人正在操作 Telegram 時，多聽幾分鐘再結束
     except ApiError as e:
         raise notion_hint(e)
     finally:
