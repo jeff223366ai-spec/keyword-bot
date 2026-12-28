@@ -480,6 +480,7 @@ class BotTest(unittest.TestCase):
         self.run_bot()
         self.assertEqual([t["text"] for t in self.world.tasks], [KEYWORD, "台中捷運|中捷"])
         self.assertIn("已加入「<b>台中捷運|中捷</b>」", self.world.messages[0])
+        self.assertTrue({"新聞", "Threads", "Instagram", "Facebook"} <= set(self.world.tasks[1]["platforms"]))
         self.assertIn("https://a.tw/9", self.world.messages[1])
         self.assertNotIn("台中捷運", self.log)
         self.world.messages.clear()

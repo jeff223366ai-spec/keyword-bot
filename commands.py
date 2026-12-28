@@ -275,9 +275,9 @@ class Command:
                 hint = "" if t["on"] else "目前是暫停的，可以在清單裡按「▶️ 恢復」。"
                 self.reply("「%s」已經是第 %d 個關鍵字了。%s" % (html.escape(text), n, hint))
                 return False
-        self.notion.add_task(text, BOT_PLATFORMS)
+        self.notion.add_task(text, ALL_PLATFORMS)
         when = "下一輪（約 5 分鐘內）會開始找" if getattr(self.run, "lingering", False) else "這一輪就會開始找"
-        self.reply("✅ 已加入「<b>%s</b>」，查新聞、PTT、YouTube、論壇。%s。" % (html.escape(text), when))
+        self.reply("✅ 已加入「<b>%s</b>」，查%s。%s。" % (html.escape(text), "、".join(ALL_PLATFORMS), when))
         return True
 
     def pick(self, args):
